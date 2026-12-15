@@ -1,5 +1,6 @@
 package com.kingzcheung.xime.ui.keyboard
 
+import com.kingzcheung.xime.ui.theme.glassRim
 import com.kingzcheung.xime.i18n.localizeData
 
 import com.kingzcheung.xime.R
@@ -93,7 +94,8 @@ fun SymbolKeyboardLayout(
     val scope = rememberCoroutineScope()
 
     val pagerState = rememberPagerState(
-        initialPage = 0,
+        // 默认打开完整符号分类；最近使用仍保留在第一个 tab
+        initialPage = 1,
         pageCount = { displayCategories.size }
     )
 
@@ -259,9 +261,12 @@ private fun SymbolButton(
             .aspectRatio(1f)
             .clip(RoundedCornerShape(LocalKeyCornerRadius.current))
             .background(
-                if (isPressed) androidx.compose.ui.graphics.lerp(backgroundColor, Color.Black, 0.2f)
-                else backgroundColor
+                glassFill(
+                    if (isPressed) androidx.compose.ui.graphics.lerp(backgroundColor, Color.Black, 0.2f)
+                    else backgroundColor
+                )
             )
+            .glassRim(RoundedCornerShape(LocalKeyCornerRadius.current))
             .tolerantClick(
                 showRipple = false,
                 interactionSource = interactionSource,

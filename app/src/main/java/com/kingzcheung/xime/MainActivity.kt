@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
         if (RimeEngine.isInitialized()) return
         prewarmScope.launch {
             try {
-                KeysConfigHelper.loadConfig(this@MainActivity)
+                KeysConfigHelper.ensureConfigLoaded(this@MainActivity)
                 val (userDataDir, sharedDataDir) = RimeConfigHelper.initializeRimeDataAsync(this@MainActivity)
                 RimeEngine.getInstance().initialize(userDataDir, sharedDataDir)
             } catch (e: Exception) {
@@ -129,6 +129,11 @@ class MainActivity : ComponentActivity() {
                 1 -> true
                 else -> false
             }
+            // 向导/设置页改主题后同步本页 MaterialTheme（XimeTheme 的 themeId 由这里传入）
+            val refreshTheme = {
+                darkMode = SettingsPreferences.getDarkMode(context)
+                keyboardTheme = SettingsPreferences.getKeyboardTheme(context)
+            }
 
             XimeTheme(darkTheme = isDarkTheme, themeId = keyboardTheme) {
 
@@ -138,15 +143,13 @@ class MainActivity : ComponentActivity() {
                             SetupWizardScreen(
                                 visible = !wizardToSettings,
                                 onNavigateToSchemaSettings = { wizardToSettings = true },
-                                onCompleted = { showWizard = false }
+                                onCompleted = { showWizard = false },
+                                onThemeChanged = refreshTheme
                             )
                             if (wizardToSettings) {
                                 SettingsScreen(
                                     initialRoute = "schema",
-                                    onThemeChanged = {
-                                        darkMode = SettingsPreferences.getDarkMode(context)
-                                        keyboardTheme = SettingsPreferences.getKeyboardTheme(context)
-                                    },
+                                    onThemeChanged = refreshTheme,
                                     onWizardBack = { wizardToSettings = false }
                                 )
                             }
@@ -155,10 +158,7 @@ class MainActivity : ComponentActivity() {
                         SettingsScreen(
                             initialRoute = openFragment,
                             initialPluginId = openPluginId,
-                            onThemeChanged = {
-                                darkMode = SettingsPreferences.getDarkMode(context)
-                                keyboardTheme = SettingsPreferences.getKeyboardTheme(context)
-                            }
+                            onThemeChanged = refreshTheme
                         )
                     }
 
@@ -197,7 +197,7 @@ class MainActivity : ComponentActivity() {
             when (val result = ImportManager.import(this@MainActivity, uri)) {
                 is ImportManager.ImportResult.Content -> {
                     launch(Dispatchers.Main) {
-                        val msg = when {
+                        val msg = result.message ?: when {
                             !result.success -> tr(R.string.s_daorushibai)
                             result.installedDirect -> tr(R.string.s_daoruchenggong_yifangru_rime_mulu)
                             else -> tr(R.string.s_fangandaoruchenggong_qingdao_s_3a7ee)

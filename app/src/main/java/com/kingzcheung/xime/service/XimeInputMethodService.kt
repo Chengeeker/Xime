@@ -90,7 +90,11 @@ import com.kingzcheung.xime.viewmodel.KeyboardUiState
 import com.kingzcheung.xime.viewmodel.KeyboardViewModel
 import com.kingzcheung.xime.association.AssociationService
 import com.kingzcheung.xime.clipboard.ClipboardManager
+import com.kingzcheung.xime.clipboard.sync.ChannelPolicy
 import com.kingzcheung.xime.clipboard.sync.ClipboardSyncBridge
+import com.kingzcheung.xime.clipboard.sync.P2pClipboardPlugin
+import com.kingzcheung.xime.clipboard.sync.SyncHealth
+import com.kingzcheung.xime.p2p.P2pSyncController
 import com.kingzcheung.xime.plugin.ActivePluginSelection
 import com.kingzcheung.xime.plugin.ExtensionManager
 import com.kingzcheung.xime.plugin.core.api.ToolPlugin
@@ -116,6 +120,7 @@ import com.kingzcheung.xime.settings.SyncManager
 import com.kingzcheung.xime.ui.keyboard.KeyboardView
 import com.kingzcheung.xime.ui.keyboard.isT9Schema
 import com.kingzcheung.xime.ui.keyboard.isHandwritingSchema
+import com.kingzcheung.xime.ui.theme.KeyboardGlass
 import com.kingzcheung.xime.ui.theme.KeyboardThemes
 import com.kingzcheung.xime.ui.theme.keyboardBackground
 import kotlin.math.abs
@@ -140,6 +145,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -206,6 +212,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         private const val DARK_MODE_SYSTEM = 2
         private const val HARDWARE_CANDIDATE_BAR_HEIGHT = 72
         internal const val SAFE_TEXT_LIMIT = 262144
+        /** 联想上下文取输入框光标前多少字（v2 的 64 token ≈ 90–100 字） */
+        internal const val PREDICTION_CONTEXT_CHARS = 96
 
         /**
          * 撤回快照 / 落点校验读取输入框的窗口（code unit，2026-10-02）。
@@ -239,6 +247,17 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     internal lateinit var clipboardManager: ClipboardManager
 
     internal var clipboardSyncBridge: ClipboardSyncBridge? = null
+    /** 局域网直连的 2 秒拉取循环（插件通道不跑这个循环）。 */
+    private var p2pPullJob: Job? = null
+
+    // ── 同步通道（剪贴板同步启用哪些通道，首个优先）──
+    /** 决策 tick：每 2 秒采一次健康度并按通道列表决定是否切换。 */
+    private var channelJob: Job? = null
+    /** 当前活跃通道 id；`null` 表示还没建起来。 */
+    private var activeChannel: String? = null
+    /** 上次切换时间（最短驻留判定）。 */
+    private var channelSwitchedAt = 0L
+    private val channelHealth = SyncHealth()
     
     internal lateinit var keyboardContainer: VoiceKeyboardContainer
     
@@ -307,10 +326,25 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 键盘高度必须按这个实测值夹取（见 [KeyboardHostFit]）。
      */
     private val hostAreaHeightPxState = mutableStateOf(0)
+    /** 键盘内容高度（px）。开窗口模糊时窗口高度必须等于它。 */
+    private var keyboardContentHeightPx = 0
+    /** 已下发的背景模糊半径，避免每帧重复调 Window。 */
+    private var appliedBlurRadius = -1
+    /** 已下发的玻璃着色，避免每帧重建 drawable。 */
+    private var appliedTint = Int.MIN_VALUE
+    /** 系统窗口模糊开关监听（Android 12+），销毁时注销。 */
+    private var blurEnabledListener: java.util.function.Consumer<Boolean>? = null
     private val hostAreaLayoutListener =
         View.OnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
             val h = bottom - top
-            if (h > 0 && h != hostAreaHeightPxState.value) {
+            if (h <= 0) return@OnLayoutChangeListener
+            // 模糊态窗口高度由内容撑起，inputArea 报的是窗口自身高度，
+            // 不是宿主可用高度；若拿它做预算，快捷发送面板会被重复扣一次，键盘塌到 120dp。
+            val selfSized = com.kingzcheung.xime.ui.keyboard.KeyboardHostFit.isSelfSizedWindowHeight(
+                hostHeightPx = h,
+                requestedWindowHeightPx = window.window?.attributes?.height ?: 0,
+            )
+            if (!selfSized && h != hostAreaHeightPxState.value) {
                 hostAreaHeightPxState.value = h
                 // 承载区比键盘还小（独立 IME 面板）：上次会话留下的浮动键盘无处安放，
                 // 直接退回停靠态，否则用户找不到退出悬浮的入口（入口已隐藏）
@@ -617,6 +651,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     stopClipboardSync()
                     updateClipboardSync()
                 }
+                SettingsPreferences.KEY_CLIPBOARD_SYNC_CHANNELS,
+                SettingsPreferences.KEY_CLIPBOARD_SYNC_PEERS_REVISION -> {
+                    stopClipboardSync()
+                    updateClipboardSync()
+                }
                 SettingsPreferences.KEY_HARDWARE_KEYBOARD_DETECTION_ENABLED -> {
                     hasHardwareKeyboard = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this@XimeInputMethodService) &&
                         resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
@@ -677,6 +716,15 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             window.window?.attributes?.layoutInDisplayCutoutMode =
                 android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+        if (KeyboardGlass.isSupported()) {
+            // 省电模式、开发者选项、机型策略都会随时关掉窗口模糊：跟上，别让半透明底压在清晰画面上
+            val wm = getSystemService(android.view.WindowManager::class.java)
+            val listener = java.util.function.Consumer<Boolean> {
+                serviceScope.launch(Dispatchers.Main) { applyGlassWindow() }
+            }
+            wm?.addCrossWindowBlurEnabledListener(listener)
+            blurEnabledListener = listener
+        }
         savedStateRegistryController.performRestore(null)
         window.window?.decorView?.setViewTreeLifecycleOwner(this)
         window.window?.decorView?.setViewTreeSavedStateRegistryOwner(this)
@@ -733,11 +781,19 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private fun initRimeEngine() {
         Log.d(TAG, "initRimeEngine: Starting initialization...")
         
-        // 必须在任何异步操作之前同步加载键盘按键配置，
-        // 否则 KeyboardLayout 组合时 swipeUp/swipeDown 配置可能尚未就绪，
-        // 导致按键上的符号不显示、上滑/下滑手势不触发。
-        runBlocking(Dispatchers.IO) {
-            KeysConfigHelper.loadConfig(this@XimeInputMethodService)
+        // 首次运行必须在组合前装载键盘按键配置，否则 KeyboardLayout 组合时
+        // swipeUp/swipeDown 配置尚未就绪，按键符号/手势不显示。
+        // 正常进程由 Application 预热，这里通常直接命中已装载状态。
+        val configStartAt = android.os.SystemClock.elapsedRealtime()
+        if (!KeysConfigHelper.isConfigLoaded()) {
+            runBlocking(Dispatchers.IO) {
+                KeysConfigHelper.ensureConfigLoaded(this@XimeInputMethodService)
+            }
+        }
+        // 冷启动性能基线：超过 100ms 说明配置解析/资产读取又想主线程要时间了
+        val configCost = android.os.SystemClock.elapsedRealtime() - configStartAt
+        if (configCost > 100L) {
+            FileLogger.w(TAG, "initRimeEngine: keys config load blocked main thread ${configCost}ms")
         }
 
         // 引擎异步就绪前先以持久化方案填充 UI 状态：键盘首帧事件链（InputSessionStarted/
@@ -796,10 +852,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     if (merged.isSuccess) SettingsPreferences.setPendingDictMerge(this@XimeInputMethodService, false)
                 }
 
+                val savedSchema = SettingsPreferences.getCurrentSchema(this@XimeInputMethodService)
+                val availableSchemas = rimeEngine.getAvailableSchemas()
+                val currentSchema = rimeEngine.getCurrentSchema()
                 withContext(Dispatchers.Main) {
-                    val savedSchema = SettingsPreferences.getCurrentSchema(this@XimeInputMethodService)
-                    val availableSchemas = rimeEngine.getAvailableSchemas()
-                    val currentSchema = rimeEngine.getCurrentSchema()
                     Log.d(TAG, "initRimeEngine: currentSchema=$currentSchema, savedSchema=$savedSchema, availableSchemas=${availableSchemas.joinToString()}")
                     
                     when {
@@ -816,7 +872,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                             com.kingzcheung.xime.model.ModelStorage.migrateLegacyForModel(
                                 this@XimeInputMethodService, "ochwpro"
                             )
-                            val modelOk = java.io.File(hwDir, "ochwpro.onnx").exists() &&
+                            val modelOk = java.io.File(hwDir, com.kingzcheung.xime.model.ModelStorage.HANDWRITING_MODEL_FILE).exists() &&
                                 java.io.File(hwDir, "char_index.json").exists()
                             if (modelOk) {
                                 val page = keyboardViewModel.page.value
@@ -841,28 +897,37 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                             // 因为 nativeCreateSession 后 schema 的 processor/translator 等
                             // 可能未完全初始化，switchSchema 会触发完整的初始化流程
                             Log.d(TAG, "initRimeEngine: Switching to saved schema: $savedSchema")
-                            schemaController.applyPageSizeSetting(savedSchema)
-                            rimeEngine.switchSchema(savedSchema)
+                            // 大方案 select_schema 会加载词典/表，放到 IO 线程，避免主线程掉帧
+                            withContext(Dispatchers.IO) {
+                                schemaController.applyPageSizeSetting(savedSchema)
+                                rimeEngine.switchSchema(savedSchema)
+                            }
                         }
                         SchemaManager.isSchemaCompiled(this@XimeInputMethodService, savedSchema) -> {
                             Log.d(TAG, "initRimeEngine: Schema compiled but not in get_schema_list, switching anyway")
-                            schemaController.applyPageSizeSetting(savedSchema)
-                            rimeEngine.switchSchema(savedSchema)
+                            withContext(Dispatchers.IO) {
+                                schemaController.applyPageSizeSetting(savedSchema)
+                                rimeEngine.switchSchema(savedSchema)
+                            }
                         }
                         availableSchemas.isNotEmpty() -> {
                             // savedSchema 不可用且未编译，退而求其次用第一个可用方案
                             val fallbackSchema = availableSchemas.first()
                             Log.d(TAG, "initRimeEngine: savedSchema '$savedSchema' not available, falling back to '$fallbackSchema'")
-                            schemaController.applyPageSizeSetting(fallbackSchema)
-                            rimeEngine.switchSchema(fallbackSchema)
-                            SchemeStore.setCurrent(this@XimeInputMethodService, fallbackSchema)
+                            withContext(Dispatchers.IO) {
+                                schemaController.applyPageSizeSetting(fallbackSchema)
+                                rimeEngine.switchSchema(fallbackSchema)
+                                SchemeStore.setCurrent(this@XimeInputMethodService, fallbackSchema)
+                            }
                         }
                     }
                     
                     sessionController.updateSchemaName()
                     // onStartInput 在部署进行中会跳过 schema 切换与选项恢复，
                     // 部署完成后这里补齐 UI 状态，保证键盘可用
-                    sessionController.restorePersistedSchemaOptions()
+                    withContext(Dispatchers.IO) {
+                        sessionController.restorePersistedSchemaOptions()
+                    }
                     updateUI()
                     Log.d(TAG, "initRimeEngine: Rime engine initialized successfully")
                 }
@@ -938,89 +1003,174 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     private fun startClipboardSyncIfEnabled() {
-        if (clipboardSyncBridge != null) return
+        if (channelJob != null) return
         try {
             if (!SettingsPreferences.isClipboardSyncEnabled(this)) {
                 Log.d(TAG, "Clipboard sync disabled in settings")
                 return
             }
-            val enabled = ExtensionManager.getEnabledClipboardSyncPlugins(this)
-            if (enabled.isEmpty()) return
-            val preferredId = SettingsPreferences.getClipboardSyncPluginId(this)
-            // 与插件管理页共用同一判定规则（ActivePluginSelection），避免"引擎在跑、页面显示未使用"
-            val resolvedId = ActivePluginSelection.resolve(preferredId, enabled.map { it.first })
-            val selected = enabled.firstOrNull { it.first == resolvedId } ?: enabled.first()
-            // 偏好为空或指向未启用插件时回填实际选中项：让状态收敛，而不是长期并存两种"真相"
-            if (resolvedId != preferredId) {
-                SettingsPreferences.setClipboardSyncPluginId(this, selected.first)
-                Log.d(TAG, "Clipboard sync plugin id resolved: '$preferredId' -> '${selected.first}'")
-            }
-            // 能力声明校验：未声明同步协议的插件不启动（manifest.capabilities.clipboard_sync.protocols）
-            val clipboardSyncCapabilities = ExtensionManager.getAllInstalledPlugins()
-                .firstOrNull { it.id == selected.first }
-                ?.capabilities?.clipboardSync
-            if (clipboardSyncCapabilities?.protocols.isNullOrEmpty()) {
-                FileLogger.w(TAG, "Clipboard sync plugin ${selected.first} 未声明同步协议，拒绝启动")
+            val channels = SettingsPreferences.getClipboardSyncChannels(this)
+            if (channels.isEmpty()) {
+                Log.d(TAG, "未选择同步通道")
                 return
             }
-            val plugin = selected.second
-            // 拉取间隔由所选插件的配置提供（插件 settings.schema 声明 pull_interval_seconds），
-            // 每次拉取节流时动态读取，插件设置修改后即时生效
-            val syncConfigStore = PluginManager.configStoreFactory
-                .create(applicationContext as android.app.Application, selected.first)
-            clipboardSyncBridge = ClipboardSyncBridge(
-                clipboardManager,
-                plugin,
-                pluginId = selected.first,
-                // 未声明 attachments 的插件自动降级为仅文本同步（图片不推送、远端图片不落盘）
-                supportsAttachments = clipboardSyncCapabilities.attachments,
-                pullIntervalSeconds = {
-                    syncConfigStore.get(ClipboardSyncBridge.CONFIG_KEY_PULL_INTERVAL_SECONDS)
+            // 有 p2p 通道才需要起节点：插件通道自带 HTTP，与配对无关
+            if (channels.contains(ChannelPolicy.CHANNEL_P2P)) {
+                P2pSyncController.start(this)
+            }
+            channelHealth.started(System.currentTimeMillis())
+            activeChannel = null
+            channelSwitchedAt = 0L
+            channelJob = serviceScope.launch {
+                while (isActive) {
+                    delay(2_000)
+                    tickChannels()
                 }
-            )
-            clipboardSyncBridge?.start()
-            uiState.value = uiState.value.copy(clipboardSyncEnabled = true)
-            Log.d(TAG, "Clipboard sync started: ${selected.first}")
+            }
+            // 首通道不必等第一个 tick：启动即决策，否则前 2 秒是空窗
+            tickChannels()
+            Log.d(TAG, "Clipboard sync started: channels=$channels")
         } catch (e: Exception) {
             FileLogger.e(TAG, "Failed to start clipboard sync", e)
         }
     }
 
-    private fun stopClipboardSync() {
+    /**
+     * 按插件 id 建 bridge；不传 id 时用当前偏好的插件。
+     *
+     * 通道与功能解耦后，插件只是「通道」的一种实现：同一份构造逻辑既要给
+     * 「用户只选了一个插件」用，也要给「多通道切换」用。
+     */
+    private fun createPluginClipboardBridge(pluginId: String? = null): ClipboardSyncBridge? {
+        val enabled = ExtensionManager.getEnabledClipboardSyncPlugins(this)
+        if (enabled.isEmpty()) return null
+        val preferredId = pluginId ?: SettingsPreferences.getClipboardSyncPluginId(this)
+        // 与插件管理页共用同一判定规则（ActivePluginSelection），避免"引擎在跑、页面显示未使用"
+        val resolvedId = ActivePluginSelection.resolve(preferredId, enabled.map { it.first })
+        val selected = enabled.firstOrNull { it.first == resolvedId } ?: enabled.first()
+        if (pluginId == null && resolvedId != preferredId) {
+            SettingsPreferences.setClipboardSyncPluginId(this, selected.first)
+            Log.d(TAG, "Clipboard sync plugin id resolved: '$preferredId' -> '${selected.first}'")
+        }
+        // 能力声明校验：未声明同步协议的插件不启动（manifest.capabilities.clipboard_sync.protocols）
+        val clipboardSyncCapabilities = ExtensionManager.getAllInstalledPlugins()
+            .firstOrNull { it.id == selected.first }
+            ?.capabilities?.clipboardSync
+        if (clipboardSyncCapabilities?.protocols.isNullOrEmpty()) {
+            FileLogger.w(TAG, "Clipboard sync plugin ${selected.first} 未声明同步协议，拒绝启动")
+            return null
+        }
+        val syncConfigStore = PluginManager.configStoreFactory
+            .create(applicationContext as android.app.Application, selected.first)
+        return ClipboardSyncBridge(
+            clipboardManager,
+            selected.second,
+            pluginId = selected.first,
+            // 未声明 attachments 的插件自动降级为仅文本同步（图片不推送、远端图片不落盘）
+            supportsAttachments = clipboardSyncCapabilities.attachments,
+            pullIntervalSeconds = {
+                syncConfigStore.get(ClipboardSyncBridge.CONFIG_KEY_PULL_INTERVAL_SECONDS)
+            }
+        )
+    }
+
+    /** 每 2 秒采一次健康度，按通道列表决定是否换通道。 */
+    private fun tickChannels() {
+        val now = System.currentTimeMillis()
+        val channels = SettingsPreferences.getClipboardSyncChannels(this)
+        if (channels.isEmpty()) {
+            stopClipboardSync()
+            return
+        }
+        // 非 p2p 活跃时 P2P 事件没人消费：主动排空只为刷新连接状态，内容丢弃
+        if (activeChannel != ChannelPolicy.CHANNEL_P2P) {
+            P2pSyncController.pollRemote()
+        }
+        channelHealth.note(P2pSyncController.isConnected, now)
+        val dwellOk = channelSwitchedAt == 0L ||
+            now - channelSwitchedAt >= ChannelPolicy.MIN_DWELL_MS
+        val want = ChannelPolicy.decide(channels, activeChannel, channelHealth, dwellOk, now)
+        if (want == null || want == activeChannel) return
+        val from = activeChannel ?: "无"
+        if (switchChannel(want)) {
+            channelSwitchedAt = now
+            Log.d(TAG, "同步通道 $from → $want")
+        } else {
+            Log.d(TAG, "同步通道 $from → $want 建立失败，下一轮重试")
+        }
+    }
+
+    /** 切换通道：释放旧 bridge（杜绝双推）→ 建新的 → 补拉一次并把当前剪贴板补推出去。 */
+    private fun switchChannel(channel: String): Boolean {
+        p2pPullJob?.cancel()
+        p2pPullJob = null
         clipboardSyncBridge?.release()
         clipboardSyncBridge = null
+
+        val bridge = if (channel == ChannelPolicy.CHANNEL_P2P) {
+            ClipboardSyncBridge(
+                clipboardManager,
+                P2pClipboardPlugin(),
+                pluginId = P2pSyncController.PLUGIN_ID,
+                supportsAttachments = false,
+                // 直连没有插件配置：2 秒轮询一次事件队列
+                pullIntervalSeconds = { "2" }
+            )
+        } else {
+            createPluginClipboardBridge(channel)
+        } ?: return false
+
+        bridge.start()
+        clipboardSyncBridge = bridge
+        activeChannel = channel
+        if (channel == ChannelPolicy.CHANNEL_P2P) startP2pPullLoop()
+        // 新通道还没见过当前内容：不补推的话，切换瞬间正在同步的那一条会漏在旧通道上
+        bridge.pushCurrent()
+        uiState.value = uiState.value.copy(clipboardSyncEnabled = true)
+        return true
+    }
+
+    private fun stopClipboardSync() {
+        channelJob?.cancel()
+        channelJob = null
+        activeChannel = null
+        channelSwitchedAt = 0L
+        p2pPullJob?.cancel()
+        p2pPullJob = null
+        clipboardSyncBridge?.release()
+        clipboardSyncBridge = null
+        P2pSyncController.stop()
         uiState.value = uiState.value.copy(clipboardSyncEnabled = false)
+    }
+
+    private fun startP2pPullLoop() {
+        p2pPullJob?.cancel()
+        p2pPullJob = serviceScope.launch {
+            while (isActive) {
+                delay(2_000)
+                val bridge = clipboardSyncBridge ?: break
+                if (bridge.pluginId != P2pSyncController.PLUGIN_ID) break
+                bridge.pullOnce()
+            }
+        }
     }
 
     /** 剪贴板同步设置或插件状态变化时调用，按条件动态启停。 */
     private fun updateClipboardSync() {
         if (!::clipboardManager.isInitialized) return
-        if (clipboardSyncBridge == null) {
-            startClipboardSyncIfEnabled()
-            return
-        }
-        if (
-            !SettingsPreferences.isClipboardSyncEnabled(this) ||
-            ExtensionManager.getEnabledClipboardSyncPlugins(this).isEmpty()
-        ) {
+        val enabled = SettingsPreferences.isClipboardSyncEnabled(this)
+        val channels = SettingsPreferences.getClipboardSyncChannels(this)
+        if (!enabled || channels.isEmpty()) {
             stopClipboardSync()
             return
         }
-        // 当前 bridge 使用的插件与偏好选中的插件不一致时，重启切换到偏好插件
-        val enabled = ExtensionManager.getEnabledClipboardSyncPlugins(this)
-        val preferredId = SettingsPreferences.getClipboardSyncPluginId(this)
-        // 与 startClipboardSyncIfEnabled 同一解析规则（含"首个已启用项"回退）
-        val resolvedId = ActivePluginSelection.resolve(preferredId, enabled.map { it.first })
-        val shouldUse = enabled.firstOrNull { it.first == resolvedId } ?: return
-        if (resolvedId != preferredId) SettingsPreferences.setClipboardSyncPluginId(this, resolvedId)
-        // 能力声明也会随插件热更新变化（典型：插件从"仅文本"升级到声明 attachments）：
-        // 能力变了必须重建 bridge，否则会一直沿用旧能力（表现成"图片永远不同步"）
-        val attachments = ExtensionManager.getAllInstalledPlugins()
-            .firstOrNull { it.id == shouldUse.first }
-            ?.capabilities?.clipboardSync?.attachments == true
-        if (shouldUse.first != clipboardSyncBridge?.pluginId ||
-            attachments != clipboardSyncBridge?.supportsAttachments
-        ) {
+        // 通道集合变了（勾选/取消、插件装卸）→ 整体重建，避免留下半套状态
+        val needRestart = channelJob == null ||
+            activeChannel == null ||
+            !channels.contains(activeChannel) ||
+            (activeChannel != ChannelPolicy.CHANNEL_P2P &&
+                ExtensionManager.getEnabledClipboardSyncPlugins(this).none { it.first == activeChannel })
+        if (needRestart) {
             stopClipboardSync()
             startClipboardSyncIfEnabled()
         }
@@ -1448,6 +1598,13 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 action?.invoke()
                 endVoiceSession()
             },
+            onHeightApplied = { px ->
+                keyboardContentHeightPx = px
+                applyKeyboardWindowHeight(
+                    KeyboardGlass.isBlurActive(this) &&
+                        !uiState.value.isFloatingMode && !uiState.value.isCompact
+                )
+            },
             onTouchCancel = {
                 uiState.value = uiState.value.copy(
                     swipeCancelEpoch = uiState.value.swipeCancelEpoch + 1
@@ -1563,16 +1720,47 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 // Overlay 页面（menubar/剪贴板/emoji 等）全屏覆盖键盘内容区：激活期间撑高面板
                 // 不参与计算，否则 Overlay 页面会带上表单/工具面板的额外高度（容器整体被撑高）。
                 val isOverlayPage = page is com.kingzcheung.xime.keyboard.KeyboardPage.Overlay
-                val quickSendFormExtra = if (state.showQuickSendForm && !isOverlayPage) 200 else 0
-                // 需与 ToolPanel 渲染高度一致（toolPanelHeightDp：内容自适应 + 上限），
-                // 否则容器比面板多/少一截，键盘被拉高。
+                // 键盘本体期望高度 / 底部固定占用（先算出来，撑高面板要按"剩下的空间"定高）
+                val requestedKeyboardHeight = (keyboardHeight * floatScale).toInt()
+                val reservedContentDp = state.keyboardBottomPaddingDp + activeBottomDp + floatingDragBarHeight
+                // 宿主可用预算：自撑窗口（模糊态把窗口压到内容高度）时 inputArea 报的是我们
+                // 自己的高度，不能当预算，改用"屏高 - 状态栏"（旋转时 configuration 自动更新）；
+                // 独立 IME 面板下窗口是 MATCH_PARENT，实测值才是真的承载区。
+                val windowHeightIsSelfSet = (window.window?.attributes?.height ?: 0) > 0
+                val hostAvailableDp = if (windowHeightIsSelfSet) {
+                    (screenHeightDp - statusBarHeightDp).coerceAtLeast(0)
+                } else {
+                    with(density) { hostAreaHeightPxState.value.toDp().value.toInt() }
+                }
+                // 键盘永不被面板压缩：两个撑高面板共享「键盘装下之后的剩余空间」，没有下限，
+                // 极端情况下矮到不可用也不从键盘借高度（预算恒 ≥ 键盘期望 → 键盘不被夹取）。
+                val panelBudgetDp = if (hostAvailableDp <= 0) Int.MAX_VALUE
+                else (hostAvailableDp - reservedContentDp - requestedKeyboardHeight).coerceAtLeast(0)
+                val quickSendFormHeightDp = if (state.showQuickSendForm) {
+                    KeyboardHostFit.fitOverlayPanelHeightDp(
+                        preferredDp = KeyboardHostFit.QUICK_SEND_FORM_HEIGHT_DP,
+                        hostHeightDp = hostAvailableDp,
+                        requestedKeyboardDp = requestedKeyboardHeight,
+                        reservedDp = reservedContentDp,
+                    )
+                } else {
+                    KeyboardHostFit.QUICK_SEND_FORM_HEIGHT_DP
+                }
+                val quickSendFormExtra = if (state.showQuickSendForm && !isOverlayPage) quickSendFormHeightDp else 0
+                // 需与 ToolPanel 渲染高度一致（同一份高度传给渲染），否则容器比面板多/少一截。
                 // PASSIVE 纯展示面板走 Overlay 全屏覆盖（键盘窗口内容区），不撑高。
+                val toolPanelHeightStillAllowedDp =
+                    if (panelBudgetDp == Int.MAX_VALUE) Int.MAX_VALUE
+                    else (panelBudgetDp - quickSendFormExtra).coerceAtLeast(0)
                 val toolPanelExtra = if (state.toolPanelVisible &&
                     state.toolPanelDisplay != "PASSIVE" &&
                     !isOverlayPage
                 ) {
-                    com.kingzcheung.xime.ui.keyboard.toolPanelHeightDp(
-                        hasControls = !state.toolPanelUiNodes.isNullOrEmpty(),
+                    minOf(
+                        com.kingzcheung.xime.ui.keyboard.toolPanelHeightDp(
+                            hasControls = !state.toolPanelUiNodes.isNullOrEmpty(),
+                        ),
+                        toolPanelHeightStillAllowedDp,
                     )
                 } else 0
                 val overlayPanelExtra = quickSendFormExtra + toolPanelExtra
@@ -1583,8 +1771,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 // 顶边落到窗口外，只剩最后两行可见。手机/平板承载区 = 整屏，期望高度恒小于
                 // 预算 → 结果与改动前完全一致。
                 // 浮动键盘有自己的卡片几何与拖动语义，调节预览由用户显式指定高度，两者不夹取。
-                val requestedKeyboardHeight = (keyboardHeight * floatScale).toInt()
-                val hostAvailableDp = with(density) { hostAreaHeightPxState.value.toDp().value.toInt() }
                 val hostConstrained = isHostConstrained()
                 val effectiveKeyboardHeight = if (state.isFloatingMode || state.showKeyboardResize) {
                     requestedKeyboardHeight
@@ -1592,7 +1778,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     KeyboardHostFit.fitContentHeightDp(
                         requestedDp = requestedKeyboardHeight,
                         hostHeightDp = hostAvailableDp,
-                        reservedDp = state.keyboardBottomPaddingDp + activeBottomDp + floatingDragBarHeight,
+                        reservedDp = reservedContentDp,
                         extraPanelDp = overlayPanelExtra,
                     )
                 }
@@ -1684,7 +1870,15 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                     .height(if (state.showKeyboardResize) (state.resizePreviewHeightDp + state.keyboardBottomPaddingDp + activeBottomDp).dp else (floatingCardContentHeight + state.keyboardBottomPaddingDp + overlayPanelExtra + activeBottomDp).dp)
                                     .padding(start = keyboardMarginStartDp.dp, end = keyboardMarginEndDp.dp)
                                     .align(androidx.compose.ui.Alignment.BottomCenter)
-                                    .keyboardBackground(rootTheme.keyboardBackground, isDark, keyboardBgColor)
+                                    .clip(
+                                        androidx.compose.foundation.shape.RoundedCornerShape(
+                                            topStart = com.kingzcheung.xime.settings.KeysConfigHelper
+                                                .getKeyboardGlass().background.cornerRadius.dp,
+                                            topEnd = com.kingzcheung.xime.settings.KeysConfigHelper
+                                                .getKeyboardGlass().background.cornerRadius.dp,
+                                        )
+                                    )
+                                    .keyboardBackground(rootTheme.keyboardBackground, isDark, keyboardBgColor, state.glassAlpha)
                             )
                         }
                         Box(
@@ -1721,7 +1915,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                     )
                                 )
                         ) {
-                        CompositionLocalProvider(LocalStretchFactor provides state.stretchFactor) {
+                        CompositionLocalProvider(
+                            LocalStretchFactor provides state.stretchFactor,
+                            com.kingzcheung.xime.ui.theme.LocalGlassKeyAlpha provides state.glassKeyAlpha,
+                        ) {
                             // 注意：kbState 只承载键盘按键/布局状态，不承载候选数据。
                             // 候选数据单独通过 candidateState 传给 KeyboardView。
                             // remember 的 key 均为候选无关依赖：候选变化时 kbState 实例保持不变，
@@ -1747,6 +1944,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                     schemaSwitches = state.schemaSwitches,
                                     enterKeyText = state.enterKeyText,
                                     isDarkTheme = isDarkTheme,
+                                    glassAlpha = state.glassAlpha,
+                                    glassKeyAlpha = state.glassKeyAlpha,
                                     darkMode = state.darkMode,
                                     themeId = state.themeId,
                                     keyboardHeightDp = effectiveKeyboardHeight,
@@ -1817,6 +2016,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                 voiceSpectrumState = this@XimeInputMethodService.voiceSpectrumState,
                                 callbacks = callbacks,
                                 inlineSuggestions = inlineSuggestionManager?.suggestions.orEmpty(),
+                                quickSendFormHeightDp = quickSendFormHeightDp,
+                                toolPanelMaxHeightDp = toolPanelHeightStillAllowedDp,
                                 // 非按键交互（符号/表情面板、菜单栏、候选栏按钮）的振动，
                                 // 语义与按键按下反馈完全一致（模式/时长/振幅走同一配置）
                                 onHapticFeedback = {
@@ -1929,7 +2130,15 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
-        win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+        // 申请了窗口模糊时把窗口压到键盘高度：一旦系统愿意给模糊，全屏窗口会把键盘上方
+        // 的应用画面一起糊掉。内容高度首次测量前先沿用上一次的高度。
+        val state = uiState.value
+        val blurHeight = KeyboardGlass.isBlurActive(this) && !state.isFloatingMode && !state.isCompact
+        win.setLayout(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            if (blurHeight && keyboardContentHeightPx > 0) keyboardContentHeightPx
+            else android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        )
     }
 
     override fun setInputView(view: View) {
@@ -1950,7 +2159,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                         area.addOnLayoutChangeListener(hostAreaLayoutListener)
                         hostAreaView = area
                     }
-                    if (area.height > 0) hostAreaHeightPxState.value = area.height
+                    if (area.height > 0 &&
+                        !com.kingzcheung.xime.ui.keyboard.KeyboardHostFit.isSelfSizedWindowHeight(
+                            hostHeightPx = area.height,
+                            requestedWindowHeightPx = window.window?.attributes?.height ?: 0,
+                        )
+                    ) {
+                        hostAreaHeightPxState.value = area.height
+                    }
                 }
             // 容器在 inputArea 内底部对齐（gravity BOTTOM）：
             // 容器物理高度 = Compose 内容总高，小于全屏窗口时若默认 top-left
@@ -2027,14 +2243,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun performEditorMenuAction(actionId: Int) {
         when (actionId) {
-            android.R.id.undo -> {
-                // performContextMenuAction 对 undo 支持不一致，改用 Ctrl+Z 键盘快捷键
+            android.R.id.undo, android.R.id.redo -> {
+                // performContextMenuAction 对 undo/redo 支持不一致，改用键盘快捷键：
+                // 撤销 Ctrl+Z、重做 Ctrl+Shift+Z（与小企鹅输入法同一套手势）
                 val now = SystemClock.uptimeMillis()
+                val meta = if (actionId == android.R.id.redo) {
+                    KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
+                } else {
+                    KeyEvent.META_CTRL_ON
+                }
                 currentInputConnection?.sendKeyEvent(
-                    KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON)
+                    KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta)
                 )
                 currentInputConnection?.sendKeyEvent(
-                    KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON)
+                    KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta)
                 )
             }
             else -> currentInputConnection?.performContextMenuAction(actionId)
@@ -2050,7 +2272,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         } else {
             shiftComboDetected = true
         }
-        // Ctrl 编辑快捷键（复制/剪切/粘贴/全选/撤销）：必须在 rime 路由之前拦截，
+        // Ctrl 编辑快捷键（复制/剪切/粘贴/全选/撤销/重做）：必须在 rime 路由之前拦截，
         // 否则字母会被当作拼音吞掉（如 Ctrl+C 变成向引擎输入 c，复制失效）。
         // 执行链路与软键盘工具栏按钮一致（performEditorMenuAction）。
         if (e.isCtrlPressed) {
@@ -2059,7 +2281,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 KeyEvent.KEYCODE_X -> android.R.id.cut
                 KeyEvent.KEYCODE_V -> android.R.id.paste
                 KeyEvent.KEYCODE_A -> android.R.id.selectAll
-                KeyEvent.KEYCODE_Z -> android.R.id.undo
+                KeyEvent.KEYCODE_Z -> if (e.isShiftPressed) android.R.id.redo else android.R.id.undo
                 else -> 0
             }
             if (actionId != 0) {
@@ -2213,6 +2435,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         schemaController.cycleSchema()
     }
 
+    override fun selectCandidateOrSpace(index: Int) {
+        keyRouter.selectCandidateOrSpace(index)
+    }
+
     // ── 原有方法 ──
 
     
@@ -2268,7 +2494,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                         debugLog("onStartInput: saved schema is handwriting, checking model files")
                         val hwDir = com.kingzcheung.xime.model.ModelStorage.getModelDir(this, "ochwpro")
                         com.kingzcheung.xime.model.ModelStorage.migrateLegacyForModel(this, "ochwpro")
-                        val modelFile = java.io.File(hwDir, "ochwpro.onnx")
+                        val modelFile = java.io.File(hwDir, com.kingzcheung.xime.model.ModelStorage.HANDWRITING_MODEL_FILE)
                         val charIndexFile = java.io.File(hwDir, "char_index.json")
                         if (!modelFile.exists() || !charIndexFile.exists()) {
                             FileLogger.w(TAG, "Handwriting model not found, falling back to first available schema")
@@ -2673,6 +2899,79 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         } catch (e: Exception) {
             FileLogger.e(TAG, "applyWindowBackground failed", e)
         }
+        applyGlassWindow()
+    }
+
+    /**
+     * 把玻璃参数下发到窗口：窗口高度、模糊半径、底色着色、键盘窗口高度。
+     *
+     * 系统窗口模糊只对浮动窗口开放，输入法窗口类型（TYPE_INPUT_METHOD）拿不到，
+     * 所以在多数机型上 `blur_radius` 只会被写入、不会真的糊；透明度与圆角不受影响。
+     */
+    private fun applyGlassWindow() {
+        if (!KeyboardGlass.isSupported()) return
+        // 改完 xime.custom.yaml 回手机不重启也能生效
+        com.kingzcheung.xime.settings.KeysConfigHelper.refreshGlassConfig(this)
+        val win = window.window ?: return
+        val state = uiState.value
+        val blurActive = KeyboardGlass.isBlurActive(this) && !state.isFloatingMode && !state.isCompact
+        val glassCfg = com.kingzcheung.xime.settings.KeysConfigHelper.getKeyboardGlass()
+        val radius = if (blurActive) glassCfg.background.blurRadius else 0
+        if (appliedBlurRadius != radius) {
+            win.setBackgroundBlurRadius(radius)
+            appliedBlurRadius = radius
+        }
+        // 窗口底色的用途：Compose 只画键盘内容区，窗口比内容高出来的部分（导航栏、顶部圆角外）
+        // 由这层底色兜住，颜色必须和键盘底色一致，否则边角会露出另一种颜色。
+        val tint = if (glassCfg.background.alphaFor(isDarkTheme()) < 100) {
+            val bg = com.kingzcheung.xime.ui.theme.KeyboardThemes
+                .getKeyboardBackgroundColor(state.themeId, isDarkTheme())
+            val a = glassCfg.background.alphaFor(isDarkTheme())
+            android.graphics.Color.argb(
+                a * 255 / 100,
+                (bg.red * 255).toInt(),
+                (bg.green * 255).toInt(),
+                (bg.blue * 255).toInt(),
+            )
+        } else {
+            android.graphics.Color.TRANSPARENT
+        }
+        if (appliedTint != tint) {
+            win.setBackgroundDrawable(buildWindowBackground(tint))
+            appliedTint = tint
+        }
+        applyKeyboardWindowHeight(blurActive)
+        val dark = isDarkTheme()
+        val alpha = glassCfg.background.alphaFor(dark) / 100f
+        val keyAlpha = glassCfg.key.alphaFor(dark) / 100f
+        if (state.glassAlpha != alpha || state.glassKeyAlpha != keyAlpha) {
+            uiState.value = state.copy(glassAlpha = alpha, glassKeyAlpha = keyAlpha)
+        }
+    }
+
+    /**
+     * 窗口底色：配了顶部圆角时用 GradientDrawable，四角才不会露出方角着色层。
+     * 顺序是 [左上x,左上y, 右上x,右上y, 右下x,右下y, 左下x,左下y]。
+     */
+    private fun buildWindowBackground(color: Int): android.graphics.drawable.Drawable {
+        val radiusDp = com.kingzcheung.xime.settings.KeysConfigHelper
+            .getKeyboardGlass().background.cornerRadius
+        if (radiusDp <= 0) return android.graphics.drawable.ColorDrawable(color)
+        val px = radiusDp * resources.displayMetrics.density
+        return android.graphics.drawable.GradientDrawable().apply {
+            setColor(color)
+            cornerRadii = floatArrayOf(px, px, px, px, 0f, 0f, 0f, 0f)
+        }
+    }
+
+    /** 窗口高度跟随键盘内容高度；模糊关闭时恢复全屏（内容仍贴底，不影响 insets）。 */
+    private fun applyKeyboardWindowHeight(active: Boolean) {
+        val win = window.window ?: return
+        val target: Int = if (active && keyboardContentHeightPx > 0) keyboardContentHeightPx
+        else android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        if (win.attributes.height != target) {
+            win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, target)
+        }
     }
 
     private fun applyCompactMode() {
@@ -2875,6 +3174,13 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     override fun onDestroy() {
         com.kingzcheung.xime.settings.DictionaryPackManager.setInputActive(false)
         super.onDestroy()
+        blurEnabledListener?.let { listener ->
+            runCatching {
+                getSystemService(android.view.WindowManager::class.java)
+                    ?.removeCrossWindowBlurEnabledListener(listener)
+            }
+        }
+        blurEnabledListener = null
         sharedPrefsListener?.let {
             SettingsPreferences.getPrefsPublic(this).unregisterOnSharedPreferenceChangeListener(it)
         }
@@ -2890,7 +3196,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         voiceRecognitionHandler.release()
         com.kingzcheung.xime.handwriting.HandwritingEngine.release()
         ExtensionManager.release()
-        com.kingzcheung.xime.association.NativeOnnxEngine.releaseSharedEnv()
         serviceScope.cancel()
         keyProcessingDispatcher.close()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
@@ -2941,6 +3246,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (!SettingsPreferences.isInlineAutofillSuggestionsEnabled(this)) return null
         if (inlineSuggestionManager == null) return null
         updateInlineSuggestionTheme()
         val result = inlineSuggestionManager.onCreateInlineSuggestionsRequest(uiExtras)
@@ -3071,13 +3377,41 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     private fun commitTextAndPredict(text: String, isPaste: Boolean) {
         commitTextSilently(text, isPaste)
-        if (isChineseMode) {
+        // 空串上屏不改变上下文，跳过本轮推理。空格/标点/数字仍要进入：预测入口会判定
+        // 上下文无效并清空候选栏（见 PredictionManager.isValidPredictionContext）。
+        if (isChineseMode && text.isNotEmpty()) {
             mainHandler.post {
                 if (!uiState.value.isAsciiMode) {
-                    getPredictionFromPlugin(predictionManager.lastCommittedText)
+                    getPredictionFromPlugin(predictionContext())
                 }
             }
         }
+    }
+
+    /**
+     * 联想上下文：优先取输入框光标前的真实文本（编辑既有内容、跨输入法切换也能接上），
+     * 取不到时退回本会话已上屏缓冲。
+     *
+     * 长度按模型上下文给（v2：64 token ≈ 90–100 字），由引擎再按 token 上限截断；
+     * 密码/终端类输入框不读输入框内容。
+     */
+    private fun predictionContext(): String {
+        var fromField = false
+        val context = if (!editorSecret) {
+            val before = runCatching {
+                currentInputConnection?.getTextBeforeCursor(PREDICTION_CONTEXT_CHARS, 0)?.toString()
+            }.getOrNull()
+            if (!before.isNullOrBlank()) {
+                fromField = true
+                before
+            } else {
+                predictionManager.lastCommittedText
+            }
+        } else {
+            predictionManager.lastCommittedText
+        }
+        debugLog("predictionContext: ${context.length} chars, field=$fromField")
+        return context
     }
 
     /**
@@ -3163,7 +3497,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         if (!isChineseMode) return
         mainHandler.post {
             if (!uiState.value.isAsciiMode) {
-                getPredictionFromPlugin(predictionManager.lastCommittedText)
+                getPredictionFromPlugin(predictionContext())
             }
         }
     }

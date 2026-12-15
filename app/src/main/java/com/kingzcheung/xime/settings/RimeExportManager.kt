@@ -155,6 +155,7 @@ object RimeExportManager {
                         zos.write(bytes)
                         zos.closeEntry()
                     }
+                    if (backupPassword != null) BackupManager.writeDatabaseBackup(context, zos)
                     val pluginsDir = File(context.filesDir, "plugins")
                     val packsDir = File(context.filesDir, "dictionary-packs")
                     packsDir.walkTopDown().filter(File::isFile).forEach { file ->

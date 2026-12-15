@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.kingzcheung.xime.correction.CorrectionPriors
+import com.kingzcheung.xime.data.InstalledItemStore
 import com.kingzcheung.xime.correction.KeyTapLogger
 import com.kingzcheung.xime.plugin.ExtensionManager
 import com.kingzcheung.xime.plugin.PluginConfigStoreImpl
@@ -84,6 +85,14 @@ class XimeApplication : Application(), ImageLoaderFactory {
             }.start()
         }
         AppFonts.initialize(this)
+        // 键盘配置预热：IME 服务启动时通常已装载，避免在 onStartInput 前同步解析 xime.yaml。
+        applicationScope.launch {
+            runCatching { KeysConfigHelper.ensureConfigLoaded(this@XimeApplication) }
+        }
+        // 安装元数据（方案包/方案/模型版本）预热：首次访问不在引擎初始化线程上同步读库
+        Thread {
+            runCatching { InstalledItemStore.warmUp(this) }
+        }.start()
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
@@ -161,7 +170,9 @@ class XimeApplication : Application(), ImageLoaderFactory {
     }
     
     private fun preInitializeRimeEngine() {
-        if (RimeEngine.isInitialized()) {
+        // :inference / :asr 也会走 Application.onCreate；子进程若也开引擎，会抢不到 userdb 的 LOCK
+        // 并触发 RepairDB，把主进程正在写的 log 归档进 lost/，学习数据整段丢失
+        if (getProcessName() != packageName || RimeEngine.isInitialized()) {
             return
         }
         

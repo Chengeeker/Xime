@@ -73,6 +73,7 @@ fun SettingsScreen(
                 onNavigateToBackup = { navController.navigate(SettingsRoutes.Backup) },
                 onNavigateToInputSettings = { navController.navigate(SettingsRoutes.Input) },
                 onNavigateToPasswordSettings = { navController.navigate(SettingsRoutes.Passwords) },
+                onNavigateToDeviceLink = { navController.navigate(SettingsRoutes.DeviceLink) },
             )
         }
         composable(SettingsRoutes.Input) {
@@ -253,6 +254,7 @@ fun SettingsScreen(
                 onNavigateToPacks = { navController.navigate(SettingsRoutes.DictionaryPacks) },
                 onNavigateToUserDict = { navController.navigate(SettingsRoutes.DictionaryUserDict) },
                 onNavigateToCustomPhrase = { navController.navigate(SettingsRoutes.DictionaryCustomPhrase) },
+                onNavigateToImportedDict = { navController.navigate(SettingsRoutes.DictionaryImported) },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -264,6 +266,9 @@ fun SettingsScreen(
         }
         composable(SettingsRoutes.DictionaryCustomPhrase) {
             CustomPhraseSettingsContent(onBack = { navController.popBackStack() })
+        }
+        composable(SettingsRoutes.DictionaryImported) {
+            ImportedDictContent(onBack = { navController.popBackStack() })
         }
         composable(SettingsRoutes.SchemaDictBrowser) {
             SchemaDictBrowserContent(
@@ -285,7 +290,13 @@ fun SettingsScreen(
         composable(SettingsRoutes.ClipboardSync) {
             ClipboardSyncSettingsContent(
                 onBack = { navController.popBackStack() },
-                onNavigateToMarket = { navController.navigate(SettingsRoutes.MarketPlugins) }
+                onNavigateToMarket = { navController.navigate(SettingsRoutes.MarketPlugins) },
+                onNavigateToDeviceLink = { navController.navigate(SettingsRoutes.DeviceLink) }
+            )
+        }
+        composable(SettingsRoutes.DeviceLink) {
+            DeviceLinkSettingsContent(
+                onBack = { navController.popBackStack() }
             )
         }
         composable(SettingsRoutes.Backup) {

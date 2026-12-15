@@ -10,6 +10,7 @@ import com.kingzcheung.xime.plugin.core.model.PluginInfo
 import com.kingzcheung.xime.plugin.core.model.PluginSource
 import com.kingzcheung.xime.plugin.core.runtime.PluginManager
 import com.kingzcheung.xime.plugin.core.runtime.installer.InstallerManager
+import com.kingzcheung.xime.util.FileLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -27,11 +28,17 @@ import java.io.InputStream
  */
 object ImportManager {
 
+    private const val TAG = "ImportManager"
+
     sealed class ImportResult {
         /** 方案 / 词典 / 背景图等，走 [SchemaManager.saveImportedFile] 的落地结果。 */
         data class Content(
             val success: Boolean,
             val installedDirect: Boolean,
+            /** 非空时优先作为提示文案（词库导入会带条数与挂载方案）。 */
+            val message: String? = null,
+            /** 落点类型（词库/方案包/配置/字体/图片/普通文件），供浏览器导入区分。 */
+            val kind: ImportKind? = null,
         ) : ImportResult()
 
         /** 插件（.xipk）安装结果。 */
@@ -45,29 +52,65 @@ object ImportManager {
     fun isPluginFile(name: String): Boolean =
         name.endsWith(".xipk", ignoreCase = true)
 
+    /**
+     * 浏览器上传（web /upload）允许的文件类型。
+     *
+     * 清单等价于导入管线能落地的类型，集中在这里而不是散在路由里：网页 accept 里
+     * 早就有 `.gram`，服务端白名单漏掉它，语法模型才会「传到 100% 提示类型不支持」。
+     */
+    fun isUploadSupported(name: String): Boolean = UPLOAD_SUFFIXES.any { name.endsWith(it, ignoreCase = true) }
+
+    private val UPLOAD_SUFFIXES = listOf(
+        ".schema.yaml", ".dict.yaml", ".yaml", ".yml",
+        ".gram",
+        ".zip", ".tar.gz", ".tgz",
+        ".xipk",
+        ".scel", ".bdict", ".bin", ".dict", ".txt",
+        ".jpg", ".jpeg", ".png",
+        ".ttf", ".otf", ".woff", ".woff2",
+    )
+
     /** 从 URI 导入（文件选择器、分享等）。按文件名自动路由。 */
-    suspend fun import(context: Context, uri: Uri): ImportResult = withContext(Dispatchers.IO) {
+    suspend fun import(
+        context: Context,
+        uri: Uri,
+        lexiconSchemeIds: List<String> = emptyList(),
+    ): ImportResult = withContext(Dispatchers.IO) {
+        // 分享进来的 URI 可能没读权限（SecurityException）或已失效（FileNotFoundException）。
+        // 调用方在协程里等待结果，异常漏出去会直接杀掉进程（issue 现场实测 SIG: 9）。
+        runCatching { importFromUri(context, uri, lexiconSchemeIds) }
+            .getOrElse { e ->
+                FileLogger.w(
+                    TAG,
+                    "import failed (${uri.scheme}): ${e.javaClass.simpleName} ${e.message}",
+                )
+                ImportResult.Failed(tr(R.string.s_wufaduquwenjian))
+            }
+    }
+
+    private suspend fun importFromUri(
+        context: Context,
+        uri: Uri,
+        lexiconSchemeIds: List<String>,
+    ): ImportResult {
         val displayName = queryDisplayName(context, uri)
-            ?: return@withContext ImportResult.Failed(tr(R.string.s_wufashibiewenjianming))
+            ?: return ImportResult.Failed(tr(R.string.s_wufashibiewenjianming))
         val name = SchemaManager.sanitizeDisplayName(displayName)
 
         if (isPluginFile(name)) {
-            when (val r = PluginManager.installerManager.installPluginFromUri(uri)) {
+            return when (val r = PluginManager.installerManager.installPluginFromUri(uri)) {
                 is InstallerManager.InstallResult.Success -> ImportResult.Plugin(r.pluginInfo)
                 is InstallerManager.InstallResult.Failure -> ImportResult.Failed(r.reason)
             }
-        } else {
-            val stream = when (uri.scheme) {
-                "file" -> java.io.FileInputStream(uri.path!!)
-                else -> context.contentResolver.openInputStream(uri)
-            }
-            if (stream == null) {
-                ImportResult.Failed(tr(R.string.s_wufaduquwenjian))
-            } else {
-                val r = SchemaManager.saveImportedFile(context, name, stream)
-                ImportResult.Content(r.success, r.installedDirect)
-            }
         }
+        val stream = when (uri.scheme) {
+            "file" -> java.io.FileInputStream(uri.path!!)
+            else -> context.contentResolver.openInputStream(uri)
+        } ?: return ImportResult.Failed(tr(R.string.s_wufaduquwenjian))
+        val r = SchemaManager.saveImportedFile(
+            context, name, stream, lexiconSchemeIds = lexiconSchemeIds
+        )
+        return ImportResult.Content(r.success, r.installedDirect, r.message, r.kind)
     }
 
     /**
@@ -81,18 +124,56 @@ object ImportManager {
         name: String,
         file: File,
         autoEnable: Boolean = true,
+        lexiconSchemeIds: List<String> = emptyList(),
     ): ImportResult = withContext(Dispatchers.IO) {
+        runCatching { importFromFile(context, name, file, autoEnable, lexiconSchemeIds) }
+            .getOrElse { e ->
+                FileLogger.w(TAG, "import file failed: ${e.javaClass.simpleName} ${e.message}")
+                ImportResult.Failed(tr(R.string.s_wufaduquwenjian))
+            }
+    }
+
+    private suspend fun importFromFile(
+        context: Context,
+        name: String,
+        file: File,
+        autoEnable: Boolean,
+        lexiconSchemeIds: List<String>,
+    ): ImportResult {
         val safe = SchemaManager.sanitizeDisplayName(name)
 
         if (isPluginFile(safe)) {
-            when (val r = PluginManager.installerManager.installPlugin(file, source = PluginSource.FILE)) {
+            return when (val r = PluginManager.installerManager.installPlugin(file, source = PluginSource.FILE)) {
                 is InstallerManager.InstallResult.Success -> ImportResult.Plugin(r.pluginInfo)
                 is InstallerManager.InstallResult.Failure -> ImportResult.Failed(r.reason)
             }
-        } else {
-            val r = SchemaManager.saveImportedFile(context, safe, file.inputStream(), autoEnable = autoEnable)
-            ImportResult.Content(r.success, r.installedDirect)
         }
+        val r = SchemaManager.saveImportedFile(
+            context, safe, file.inputStream(),
+            autoEnable = autoEnable, lexiconSchemeIds = lexiconSchemeIds,
+        )
+        return ImportResult.Content(r.success, r.installedDirect, r.message, r.kind)
+    }
+
+    /**
+     * 从流导入（浏览器上传的 multipart 分段等）。按文件名自动路由。
+     *
+     * 插件必须是可随机访问的文件（安装要校验包），此入口只接受非插件文件。
+     */
+    suspend fun importStream(
+        context: Context,
+        name: String,
+        inputStream: InputStream,
+        autoEnable: Boolean = true,
+        lexiconSchemeIds: List<String> = emptyList(),
+    ): ImportResult = withContext(Dispatchers.IO) {
+        val safe = SchemaManager.sanitizeDisplayName(name)
+        if (isPluginFile(safe)) return@withContext ImportResult.Unsupported(safe)
+        val r = SchemaManager.saveImportedFile(
+            context, safe, inputStream,
+            autoEnable = autoEnable, lexiconSchemeIds = lexiconSchemeIds,
+        )
+        ImportResult.Content(r.success, r.installedDirect, r.message, r.kind)
     }
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {

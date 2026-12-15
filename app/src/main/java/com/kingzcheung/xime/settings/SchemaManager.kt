@@ -8,13 +8,19 @@ import android.content.Context
 import android.net.Uri
 import android.os.PowerManager
 import android.util.Log
+import com.kingzcheung.xime.dictionary.ImportedDictManager
 import com.kingzcheung.xime.scheme.SchemeArchive
 import com.kingzcheung.xime.scheme.SchemeFiles
+import com.kingzcheung.xime.handwriting.HandwritingEngine
+import com.kingzcheung.xime.keyboard.HANDWRITING_SCHEMA_ID
 import com.kingzcheung.xime.scheme.SchemeInstaller
 import com.kingzcheung.xime.scheme.SchemePackages
 import com.kingzcheung.xime.scheme.SchemeStore
 import com.kingzcheung.xime.util.FileLogger
 import com.kingzcheung.xime.rime.RimeConfigHelper
+import com.kingzcheung.xime.lexicon.LexiconFormatException
+import com.kingzcheung.xime.lexicon.LexiconFormats
+import com.kingzcheung.xime.lexicon.LexiconParser
 import com.charleskorn.kaml.Yaml
 import com.charleskorn.kaml.YamlConfiguration
 import com.charleskorn.kaml.YamlList
@@ -30,6 +36,7 @@ import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -40,6 +47,7 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipFile
@@ -80,6 +88,9 @@ internal data class SchemaEntry(
 
 object SchemaManager {
     private const val TAG = "SchemaManager"
+
+    /** 词库内容探测只读头部，避免为了识别格式把整个大文件读进内存。 */
+    private const val LEXICON_SNIFF_BYTES = 64 * 1024
     private const val CUSTOM_YAML = "default.custom.yaml"
     private const val DEFAULT_YAML = "default.yaml"
     /** 内置预设所在 assets 目录（与 [RimeSharedFiles] 保持一致）。 */
@@ -87,6 +98,37 @@ object SchemaManager {
     /** 方案包 default.yaml 的读取上限（防止异常归档把整文件读进内存）。 */
     private const val MAX_PACKAGED_DEFAULT_YAML = 1_048_576L
     internal val yaml = Yaml(configuration = YamlConfiguration(strictMode = false, anchorsAndAliases = com.charleskorn.kaml.AnchorsAndAliases.Permitted(maxAliasCount = UInt.MAX_VALUE)))
+
+    /** 方案文件解析缓存：按 (mtime, size) 失效，避免每次打开键盘重复读整份 schema.yaml。 */
+    private data class SchemaFileStamp(val lastModified: Long, val length: Long)
+
+    private val schemaMetaCache = ConcurrentHashMap<String, Pair<SchemaFileStamp, SchemaMeta?>>()
+    private val schemaSwitchesCache = ConcurrentHashMap<String, Pair<SchemaFileStamp, List<SchemaSwitch>>>()
+
+    private fun stampOf(file: File): SchemaFileStamp =
+        SchemaFileStamp(file.lastModified(), file.length())
+
+    private fun cachedSchemaMeta(file: File): SchemaMeta? {
+        val path = file.absolutePath
+        val stamp = stampOf(file)
+        schemaMetaCache[path]?.let { (cachedStamp, meta) ->
+            if (cachedStamp == stamp) return meta
+        }
+        val meta = parseSchemaYaml(file)
+        schemaMetaCache[path] = stamp to meta
+        return meta
+    }
+
+    private fun cachedSchemaSwitches(file: File): List<SchemaSwitch> {
+        val path = file.absolutePath
+        val stamp = stampOf(file)
+        schemaSwitchesCache[path]?.let { (cachedStamp, switches) ->
+            if (cachedStamp == stamp) return switches
+        }
+        val switches = parseSchemaSwitches(file)
+        schemaSwitchesCache[path] = stamp to switches
+        return switches
+    }
 
     private val downloadClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -246,6 +288,10 @@ object SchemaManager {
         File(getRimeDir(context), CUSTOM_YAML)
 
     fun isSchemaCompiled(context: Context, schemaId: String): Boolean {
+        // 虚拟方案没有编译产物：手写方案按模型是否就位判定
+        if (SchemeFiles.isVirtualSchema(schemaId)) {
+            return SchemeFiles.availableVirtualSchemas(context).isNotEmpty()
+        }
         val buildDir = getBuildDir(context)
         return File(buildDir, "$schemaId.prism.bin").exists() ||
                File(buildDir, "$schemaId.schema.yaml").exists()
@@ -359,7 +405,10 @@ object SchemaManager {
         val rimeDir = getRimeDir(context)
         // 只镜像源文件还在的启用项：卸载方案包/冲突卸载可能留下已删方案的 id，
         // 写进 schema_list 会让 librime 报 missing input schema 并拖累整次部署。
-        val effective = schemaIds.filter { File(rimeDir, "$it.schema.yaml").isFile }
+        // 虚拟方案（手写）没有源文件，但必须留在启用列表里；写 schema_list 时再剔除，
+        // 否则 librime 会报 missing input schema
+        val virtual = SchemeFiles.availableVirtualSchemas(context).toSet()
+        val effective = schemaIds.filter { it in virtual || File(rimeDir, "$it.schema.yaml").isFile }
         if (effective.size != schemaIds.size) {
             // 卸载旧方案包后 prefs 里可能还留着它的子方案 id（如切白霜后仍有
             // wubi86/t9_pinyin）；把这些已无源文件的残留项从启用列表清掉，
@@ -377,7 +426,7 @@ object SchemaManager {
         val defaultYaml = ensureDefaultYaml(context, rimeDir) ?: return
         try {
             val text = defaultYaml.readText()
-            val updated = replaceSchemaListBlock(text, effective)
+            val updated = replaceSchemaListBlock(text, effective.filterNot { it in virtual })
             if (updated != text) {
                 defaultYaml.writeText(updated)
             }
@@ -513,10 +562,24 @@ object SchemaManager {
             ?: return emptyList()
 
         for (file in schemaFiles) {
-            val meta = parseSchemaYaml(file)
+            val meta = cachedSchemaMeta(file)
             if (meta != null) {
                 schemas.add(meta)
             }
+        }
+
+        // 手写方案是虚拟方案：没有 .schema.yaml，模型就位时合成一条（缺模型就不出现）
+        if (SchemeFiles.availableVirtualSchemas(context).isNotEmpty()) {
+            schemas.removeAll { it.schemaId == HANDWRITING_SCHEMA_ID }
+            schemas.add(
+                SchemaMeta(
+                    schemaId = HANDWRITING_SCHEMA_ID,
+                    name = tr(R.string.s_shouxieshuru),
+                    version = "1.0",
+                    author = "Xime",
+                    description = tr(R.string.s_shouxie),
+                )
+            )
         }
 
         schemas.sortBy { it.name }
@@ -593,15 +656,11 @@ object SchemaManager {
 
     /** 仅从 .schema.yaml 读取显示名，不依赖编译/启用状态。 */
     fun getSchemaDisplayName(context: Context, schemaId: String): String? {
+        // 虚拟方案没有 schema 文件，名称直接取内置文案
+        if (SchemeFiles.isVirtualSchema(schemaId)) return tr(R.string.s_shouxieshuru)
         val file = File(getRimeDir(context), "$schemaId.schema.yaml")
         if (!file.exists()) return null
-        return try {
-            val entry = yaml.decodeFromString(SchemaYaml.serializer(), file.readText().trimStart('\uFEFF')).schema
-            entry.name.ifEmpty { null }
-        } catch (e: Exception) {
-            try { Log.e(TAG, "Failed to parse schema name for $schemaId", e) } catch (_: Exception) {}
-            null
-        }
+        return cachedSchemaMeta(file)?.name?.ifEmpty { null }
     }
 
     /**
@@ -611,7 +670,7 @@ object SchemaManager {
     fun getSchemaSwitches(context: Context, schemaId: String): List<SchemaSwitch> {
         val file = File(getRimeDir(context), "$schemaId.schema.yaml")
         if (!file.exists()) return emptyList()
-        return parseSchemaSwitches(file)
+        return cachedSchemaSwitches(file)
     }
 
     /**
@@ -636,11 +695,14 @@ object SchemaManager {
             ?.reset
     }
 
-    /** 纯解析：从 .schema.yaml 读取 switches。 */
+    /** 纯解析：从 .schema.yaml 读取 switches。
+     *
+     * 只读到 switches 段结束，不把整份 schema.yaml 读进内存/按行拆分；
+     * 大方案（schema 文件很大、或 switches 在大段配置之后）打开键盘时不会因这里再卡一次。
+     */
     internal fun parseSchemaSwitches(file: File): List<SchemaSwitch> {
         return try {
-            val text = file.readText().trimStart('\uFEFF')
-            val block = extractSwitchesBlock(text) ?: return emptyList()
+            val block = readSwitchesBlock(file) ?: return emptyList()
             val listNode = yaml.parseToYamlNode(block) as? YamlList ?: return emptyList()
             listNode.items.mapNotNull { item ->
                 parseSwitchEntry(item as? YamlMap ?: return@mapNotNull null)
@@ -648,6 +710,32 @@ object SchemaManager {
         } catch (e: Exception) {
             try { Log.w(TAG, "Failed to parse switches for ${file.name}: ${e.message}", e) } catch (_: Exception) {}
             emptyList()
+        }
+    }
+
+    private fun readSwitchesBlock(file: File): String? {
+        file.bufferedReader().use { reader ->
+            var firstLine = true
+            var inSwitches = false
+            val result = mutableListOf<String>()
+            for (rawLine in reader.lineSequence()) {
+                val line = if (firstLine) rawLine.trimStart('\uFEFF') else rawLine
+                firstLine = false
+                if (!inSwitches) {
+                    val trimmed = line.trimStart()
+                    if (trimmed == "switches:" ||
+                        (trimmed.startsWith("switches:") && trimmed.getOrNull(9) == ' ')
+                    ) {
+                        inSwitches = true
+                    }
+                    continue
+                }
+                if (line.isBlank()) continue
+                val indent = line.length - line.trimStart().length
+                if (indent == 0) break
+                result.add(line)
+            }
+            return if (result.isEmpty()) null else result.joinToString("\n")
         }
     }
 
@@ -767,18 +855,28 @@ object SchemaManager {
         val headerIdx = lines.indexOfFirst { it.trim() == "schema_list:" }
         if (headerIdx < 0) return text to emptyList()
         var end = headerIdx + 1
+        // 最后一个确定属于块内的行（列表项）。注释/空行先挂起：后面还有列表项就归入
+        // 块内一并剥离，遇到块外键则回退到这里结束——块尾的注释/空行因此原样保留。
+        // 曾因遇注释行直接中断，schema_list 里带分组注释（如「# ── 双拼 ──」）时
+        // 只剥一半，剩余 `- schema:` 条目留在 patch 下使整份 YAML 失效、用户补丁被忽略。
+        var lastItemIdx = headerIdx
         val schemas = mutableListOf<String>()
         while (end < lines.size) {
             val trimmed = lines[end].trim()
             if (trimmed.startsWith("- schema:")) {
                 val id = trimmed.removePrefix("- schema:").trim()
                 if (id.isNotEmpty()) schemas.add(id)
-            } else if (!trimmed.startsWith("-")) {
+                lastItemIdx = end
+            } else if (trimmed.startsWith("-")) {
+                lastItemIdx = end
+            } else if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                // 挂起，等下一行裁决归属
+            } else {
                 break
             }
             end++
         }
-        val rebuilt = lines.subList(0, headerIdx) + lines.subList(end, lines.size)
+        val rebuilt = lines.subList(0, headerIdx) + lines.subList(lastItemIdx + 1, lines.size)
         var result = rebuilt.joinToString(sep)
         if (text.endsWith("\n") && !result.endsWith("\n")) result += sep
         return result to schemas
@@ -834,6 +932,10 @@ object SchemaManager {
     data class ImportResult(
         val success: Boolean,
         val installedDirect: Boolean = false,
+        /** 非空时优先于调用方默认文案（如词库导入的条数/挂载方案）。 */
+        val message: String? = null,
+        /** 落点类型；浏览器导入/UI 据此区分成功后的后续动作。 */
+        val kind: ImportKind? = null,
     )
 
     /** 判断文件名是否为压缩包。 */
@@ -873,6 +975,10 @@ object SchemaManager {
                 name.removeSuffix(".txt")
             name.endsWith(".dict.yaml.txt", ignoreCase = true) ->
                 name.removeSuffix(".txt")
+            name.endsWith(".txt", ignoreCase = true) -> {
+                val withoutTxt = name.removeSuffix(".txt")
+                if (LexiconFormats.findByFileName(withoutTxt) != null) withoutTxt else name
+            }
             else -> name
         }
     }
@@ -889,26 +995,210 @@ object SchemaManager {
         displayName: String,
         inputStream: java.io.InputStream,
         autoEnable: Boolean = true,
+        lexiconSchemeIds: List<String> = emptyList(),
     ): ImportResult = withContext(Dispatchers.IO) {
         val name = sanitizeDisplayName(displayName)
+        val candidates = LexiconFormats.candidates(name)
+        if (candidates.isNotEmpty()) {
+            return@withContext importLexiconCandidate(
+                context, name, inputStream, autoEnable, lexiconSchemeIds
+            )
+        }
         when {
-            isFont(name) -> ImportResult(saveInto(getFontsDir(context), name, inputStream))
-            isImage(name) -> ImportResult(saveInto(getThemesDir(context), name, inputStream))
+            isFont(name) -> ImportResult(
+                saveInto(getFontsDir(context), name, inputStream),
+                kind = ImportKind.FONT,
+            )
+            isImage(name) -> ImportResult(
+                saveInto(getThemesDir(context), name, inputStream),
+                kind = ImportKind.IMAGE,
+            )
             isArchive(name) -> {
                 val pkgDir = getMarketDir(context, generateImportId())
-                ImportResult(saveInto(pkgDir, name, inputStream))
+                ImportResult(
+                    saveInto(pkgDir, name, inputStream),
+                    kind = ImportKind.SCHEME_PACKAGE,
+                )
             }
             else -> {
                 val ok = saveInto(getRimeDir(context), name, inputStream)
                 if (!ok) return@withContext ImportResult(false)
-                copyToOverlay(context, name)
+                if (keepsOverlayCopy(name)) copyToOverlay(context, name)
                 if (autoEnable && name.endsWith(".schema.yaml")) {
                     val schemaId = name.removeSuffix(".schema.yaml")
                     setEnabledSchemas(context, getEnabledSchemas(context) + schemaId)
                 }
-                ImportResult(true, installedDirect = true)
+                ImportResult(true, installedDirect = true, kind = configKind(name))
             }
         }
+    }
+
+    /**
+     * 扩展名像词库的文件：先按内容在候选格式里选解析器。
+     *
+     * `.txt` 被多种格式共用，识别不出来时：词库导入页（带 [schemeIds]）提示不支持，
+     * 其它入口仍按普通文件保存，不影响原有 `.txt` 导入。
+     */
+    private suspend fun importLexiconCandidate(
+        context: Context,
+        name: String,
+        inputStream: InputStream,
+        autoEnable: Boolean,
+        schemeIds: List<String>,
+    ): ImportResult {
+        val head = try {
+            inputStream.readAtMost(LEXICON_SNIFF_BYTES)
+        } catch (e: Exception) {
+            inputStream.closeQuietly()
+            return ImportResult(
+                false,
+                message = tr(R.string.s_daorushibai_2, e.message ?: tr(R.string.s_daorushibai)),
+            )
+        }
+        val parser = LexiconFormats.detect(name, head)
+        if (parser == null) {
+            if (schemeIds.isNotEmpty()) {
+                inputStream.closeQuietly()
+                return ImportResult(
+                    false,
+                    message = tr(R.string.s_daoruciku_buzhichi, LexiconFormats.supportedDescription()),
+                    kind = ImportKind.LEXICON,
+                )
+            }
+            return savePlainImport(context, name, head, inputStream, autoEnable)
+        }
+        val bytes = try {
+            readAllWithHead(head, inputStream, parser.maxBytes)
+        } catch (e: Exception) {
+            return ImportResult(
+                false,
+                message = tr(R.string.s_daorushibai_2, e.message ?: tr(R.string.s_daorushibai)),
+                kind = ImportKind.LEXICON,
+            )
+        } ?: return ImportResult(
+            false,
+            message = tr(R.string.s_daorushibai_2, tr(R.string.s_ciku_wenjianguoda)),
+            kind = ImportKind.LEXICON,
+        )
+        return importLexiconFile(context, name, bytes, parser, schemeIds)
+    }
+
+    /** yaml / txt 视为 Rime 配置，.gram 视为语法模型，其余算普通文件。 */
+    internal fun configKind(name: String): ImportKind = when {
+        name.endsWith(".gram", true) -> ImportKind.GRAMMAR
+        name.endsWith(".yaml", true) || name.endsWith(".yml", true) ||
+            name.endsWith(".txt", true) -> ImportKind.CONFIG
+        else -> ImportKind.FILE
+    }
+
+    /** 内容识别不出词库格式时，按原来的普通文件流程落地。 */
+    private fun savePlainImport(
+        context: Context,
+        name: String,
+        head: ByteArray,
+        inputStream: InputStream,
+        autoEnable: Boolean,
+    ): ImportResult {
+        val ok = saveInto(getRimeDir(context), name, head, inputStream)
+        if (!ok) return ImportResult(false, kind = configKind(name))
+        copyToOverlay(context, name)
+        if (autoEnable && name.endsWith(".schema.yaml")) {
+            val schemaId = name.removeSuffix(".schema.yaml")
+            setEnabledSchemas(context, getEnabledSchemas(context) + schemaId)
+        }
+        return ImportResult(true, installedDirect = true, kind = configKind(name))
+    }
+
+    /** 已注册的词库格式：解析字节 -> 派生词典管线。 */
+    private suspend fun importLexiconFile(
+        context: Context,
+        name: String,
+        bytes: ByteArray,
+        parser: LexiconParser,
+        schemeIds: List<String>,
+    ): ImportResult {
+        val parsed = try {
+            parser.parse(name, bytes)
+        } catch (e: LexiconFormatException) {
+            return ImportResult(
+                false,
+                message = tr(
+                    R.string.s_daorushibai_2,
+                    tr(R.string.s_ciku_geshibuzhengque, e.message ?: ""),
+                ),
+            )
+        } catch (e: Exception) {
+            return ImportResult(
+                false,
+                message = tr(R.string.s_daorushibai_2, e.message ?: tr(R.string.s_daorushibai)),
+            )
+        }
+
+        return ImportedDictManager.importLexicon(
+            context = context,
+            parsed = parsed,
+            sourceName = name,
+            schemeIds = schemeIds,
+            // 网页 / URL 等入口没有方案选择器：先入库，等用户到「词库管理」里挂载。
+            allowUnbound = schemeIds.isEmpty(),
+        ).fold(
+            onSuccess = { record ->
+                val schemeId = record.attachedSchemas.firstOrNull()
+                val message = if (schemeId == null) {
+                    tr(R.string.s_ciku_daoru_daiguali, record.displayName, record.entryCount)
+                } else {
+                    val schemeName = getSchemaDisplayName(context, schemeId) ?: schemeId
+                    val base = tr(
+                        R.string.s_ciku_daoruchenggong,
+                        record.displayName,
+                        record.entryCount,
+                        schemeName,
+                    )
+                    // 编码不被方案音节表接受时 librime 会静默丢条目，这里显式告知。
+                    if (record.droppedCount > 0) {
+                        base + tr(R.string.s_ciku_bianyi_shaoshi, record.droppedCount)
+                    } else {
+                        base
+                    }
+                }
+                ImportResult(
+                    success = true,
+                    installedDirect = true,
+                    message = message,
+                    kind = ImportKind.LEXICON,
+                )
+            },
+            onFailure = { e ->
+                ImportResult(
+                    false,
+                    message = tr(R.string.s_daorushibai_2, e.message ?: tr(R.string.s_daorushibai)),
+                    kind = ImportKind.LEXICON,
+                )
+            },
+        )
+    }
+
+    /** 先写已经读出的探测字节，再续写剩余内容。 */
+    private fun saveInto(
+        dir: File,
+        name: String,
+        head: ByteArray,
+        inputStream: java.io.InputStream,
+    ): Boolean = try {
+        dir.mkdirs()
+        val target = File(dir, name)
+        target.parentFile?.mkdirs()
+        inputStream.use { input ->
+            target.outputStream().use { output ->
+                output.write(head)
+                input.copyTo(output)
+            }
+        }
+        FileLogger.i(TAG, "Imported $name -> ${dir.name}/")
+        true
+    } catch (e: Exception) {
+        FileLogger.e(TAG, "Failed to import $name", e)
+        false
     }
 
     /** 写到目录下的同名文件；父目录按需创建。 */
@@ -923,6 +1213,14 @@ object SchemaManager {
         FileLogger.e(TAG, "Failed to import $name", e)
         false
     }
+
+    /**
+     * 单文件导入是否同步到当前包 overlay。
+     *
+     * 语法模型动辄几百 MB，只落 rime 目录：再复制一份等于双倍占用（备份包也会多一份）。
+     */
+    internal fun keepsOverlayCopy(name: String): Boolean =
+        !name.endsWith(".gram", ignoreCase = true)
 
     /** 单文件导入属于当前方案包：复制一份到 `market/<id>/overlay/`，切包后可恢复。 */
     private fun copyToOverlay(context: Context, name: String) {
@@ -1000,6 +1298,8 @@ object SchemaManager {
         schemeId: String,
         fileName: String,
         expectedSha256: String? = null,
+        /** 响应未带 Content-Length 时用于进度回调的总量（来自索引或预探测）。 */
+        expectedTotal: Long = 0L,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): DownloadResult = withContext(Dispatchers.IO) {
         val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -1017,7 +1317,8 @@ object SchemaManager {
                     return@withContext DownloadResult(false)
                 }
                 val body = response.body ?: return@withContext DownloadResult(false)
-                val totalBytes = body.contentLength()
+                // chunked 响应没有 Content-Length，用调用方给的总量兜底，否则全程无进度回调
+                val totalBytes = body.contentLength().takeIf { it > 0 } ?: expectedTotal
                 var downloadedBytes = 0L
                 val md = if (!expectedSha256.isNullOrBlank()) MessageDigest.getInstance("SHA-256") else null
                 body.byteStream().use { input ->
@@ -1077,9 +1378,12 @@ object SchemaManager {
         expectedSha256: String? = null,
         archiveName: String? = null,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
+        lexiconSchemeIds: List<String> = emptyList(),
     ): ImportResult = withContext(Dispatchers.IO) {
         try {
-            val fileName = archiveName ?: url.substringAfterLast("/").takeIf { it.isNotBlank() }
+            val fileName = archiveName
+                ?: url.substringBefore('?').substringBefore('#')
+                    .substringAfterLast("/").takeIf { it.isNotBlank() }
                 ?: "download"
             val tmpFile = File.createTempFile("import_", ".tmp", context.cacheDir)
 
@@ -1123,7 +1427,10 @@ object SchemaManager {
                 if (!sha256Ok) return@withContext ImportResult(false)
 
                 // 通过统一函数保存
-                val result = saveImportedFile(context, fileName, tmpFile.inputStream())
+                val result = saveImportedFile(
+                    context, fileName, tmpFile.inputStream(),
+                    lexiconSchemeIds = lexiconSchemeIds,
+                )
                 Log.i(TAG, "Imported from url $url -> ${if (result.installedDirect) "rime/" else "market/"} ($fileName)")
                 result
             } finally {
@@ -1133,6 +1440,55 @@ object SchemaManager {
             Log.e(TAG, "Failed to import from URL: $url", e)
             ImportResult(false)
         }
+    }
+
+    /** 只读出用于内容识别的头部，剩余部分仍从流里续读。 */
+    private fun InputStream.readAtMost(limit: Int): ByteArray {
+        val buffer = ByteArrayOutputStream(minOf(limit, 8 * 1024))
+        val chunk = ByteArray(8 * 1024)
+        while (buffer.size() < limit) {
+            val read = read(chunk, 0, minOf(chunk.size, limit - buffer.size()))
+            if (read < 0) break
+            buffer.write(chunk, 0, read)
+        }
+        return buffer.toByteArray()
+    }
+
+    /** 头部 + 剩余内容；超过 [limit] 返回 null。 */
+    private fun readAllWithHead(head: ByteArray, input: InputStream, limit: Int): ByteArray? {
+        if (head.size > limit) {
+            input.closeQuietly()
+            return null
+        }
+        val buffer = ByteArrayOutputStream(head.size + 64 * 1024)
+        buffer.write(head)
+        input.use { stream ->
+            val chunk = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(chunk)
+                if (read < 0) break
+                if (buffer.size() + read > limit) return null
+                buffer.write(chunk, 0, read)
+            }
+        }
+        return buffer.toByteArray()
+    }
+
+    private fun InputStream.closeQuietly() {
+        runCatching { close() }
+    }
+
+    /** 读取至多 [limit] 字节；超出时只多读 1 字节返回，由调用方判超。 */
+    private fun readAllBytesLimited(input: InputStream, limit: Int): ByteArray {
+        val buffer = ByteArrayOutputStream()
+        val chunk = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(chunk)
+            if (read < 0) break
+            buffer.write(chunk, 0, minOf(read, limit + 1 - buffer.size()))
+            if (buffer.size() > limit) break
+        }
+        return buffer.toByteArray()
     }
 
     private fun getFileName(context: Context, uri: Uri): String? {

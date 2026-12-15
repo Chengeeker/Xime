@@ -1,7 +1,7 @@
 package com.kingzcheung.xime.ui.settings
 
 import android.view.HapticFeedbackConstants
-import androidx.compose.material3.Slider
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -18,12 +18,14 @@ internal fun HapticStepSlider(
     onValueChangeFinished: (() -> Unit)? = null,
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
+    modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
     var lastStep by remember(value, valueRange, steps) {
         mutableIntStateOf(sliderStepIndex(value, valueRange, steps))
     }
-    Slider(
+    XimeSlider(
+        modifier = modifier,
         value = value,
         onValueChange = { nextValue ->
             val nextStep = sliderStepIndex(nextValue, valueRange, steps)

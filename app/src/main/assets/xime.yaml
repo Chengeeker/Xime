@@ -422,6 +422,18 @@ color_schemes:
 #   swipe_right: 右滑
 #   long_press:  长按（数组，弹出气泡后左右滑动选择）
 #
+# 每个按键还可单独覆盖外观（不写则沿用键盘级/主题默认，默认样式不变）：
+#   corner_radius:   该键圆角（dp），如 enter: { corner_radius: 14 }
+#   background:      该键背景色。可写固定色 0xRRGGBB / 0xAARRGGBB，
+#                    也可写主题色记号，随用户切换主题自动变化：
+#                      accent / primary  主题强调色
+#                      special           特殊键底色
+#                      key               普通键底色
+#                      keyboard          键盘背景色
+#   background_dark: 暗色背景；不写时主题色记号会自动取暗色主题对应色
+#   例：enter: { corner_radius: 14, background: accent }
+#   背景改色后键面文字会按背景亮度自动取深/浅色。
+#
 # 左右滑与整片键盘滑动移动光标的关系：
 #   在键盘区域横向滑动默认用于移动光标；若某键配置了 swipe_left / swipe_right，
 #   该键上的横向滑动即由按键接管（执行配置动作），不再移动光标；未配置左右滑的键
@@ -429,18 +441,22 @@ color_schemes:
 #
 # 每个手势的值格式：
 #   - 字符串 "a" → 按槽位默认动作（tap 为 send_rime：走按键路由进 rime，与手敲
-#     该键一致；swipe/长按为 commit：输出 value 直接上屏），显示也是它。
-#     本文件已显式写出 action: commit 的是真·直接上屏的手势：长按气泡候选、
-#     九键/笔画键上滑输数字；全键盘字母区的上滑保持简写——槽位默认 commit，
-#     但执行时沿用按键路由（与手敲该键一致，非绕过引擎直出）
+#     该键一致；swipe/长按为 commit），显示也是它。
+#     注意区分两种 commit：显式写 action: commit 的手势一律直接上屏（不经过引擎）；
+#     上滑数字如需丢弃当前组合编码，可写 swipe_up: { action: commit, value: "1", composition: literal }。
+#     literal 仅对显式 commit 的单个 ASCII 数字（0–9）生效：清除未上屏编码和候选，只上屏数字。
+#     非数字、未显式写 action: commit 或使用其他 action 时，composition 不改变原有行为。
+#     字符串简写 / 只写 value 的「槽位默认 commit」在 26 键字母区的 tap/上滑仍走按键
+#     路由（与手敲该键一致，保留组合态/候选/全半角/简繁语义）
 #   - { label, action, value }
 #     （对象形式省略 action 时取槽位默认）
 #     label:  按键上显示的文字
 #     action: send_rime（走按键路由进 rime 组合，tap 的默认，与手敲该键同一路由）,
-#             commit（输出 value 直接上屏，swipe/长按的默认）,
+#             commit（输出 value 直接上屏；显式写出时字母区 tap/上滑也不经过引擎）,
 #             command（内置命令，value 为命令名）,
 #             select_all, copy, cut, paste, line_start, line_end, undo, none, repeat,
 #             功能键：delete, enter, newline（固定换行，无视编辑器回车动作）, space, repeat_space（value 为次数，默认 5），
+#                     select_candidate（value 为候选序号，1 起，如 "2" 即二选；该序号没有候选时等同按空格键），
 #                     clear_all, undo_clear, toggle_ascii, toggle_symbols, toggle_shift,
 #                     cycle_schema（轮换到下一个已启用输入方案，顺序同菜单栏方案列表，末尾回到首个）,
 #                     voice（进入语音输入）, switch_route（value: emoji|symbol|clipboard）
@@ -483,7 +499,26 @@ keyboard:
     key_text_color_dark: 0xE8EAED
     candidate_text_color: 0x202124
     candidate_text_color_dark: 0xE8EAED
-  
+
+  # ── 背景（可选，默认等于现状：不透明、不模糊）──
+  # alpha:        底板最终不透明度（%，默认 100）
+  #               对主题的 keyboard_background（纯色/渐变/图片）与 colors.keyboard_bg_color
+  #               一律生效——调小才会透出后面的内容
+  # alpha_dark:   深色主题下的底板不透明度（%），不写时沿用 alpha。
+  #               深色底板透出亮内容更容易发脏，通常要比浅色高一些
+  # blur_radius:  窗口模糊半径（0-150，默认 0 = 不申请窗口模糊）
+  #               需要 Android 12+ 且系统允许窗口模糊。
+  #               ⚠️ 注意：系统只把「窗口背景模糊」给浮动窗口，输入法窗口类型（TYPE_INPUT_METHOD）
+  #               在 AOSP 与各家 ROM 上都拿不到，所以**多数机型上这个值不会真的产生模糊**，
+  #               只有透明度与圆角生效。保留该参数是为将来系统放开或个别 ROM 支持。
+  # corner_radius: 键盘底板顶部两角的圆角（dp，0 = 直角，上限 96）
+  #                底部贴着屏幕边，不做圆角
+  # 玻璃效果 = 把 alpha 调小；要模糊就再给 blur_radius 一个值
+  # background:
+  #   alpha: 62
+  #   blur_radius: 80
+  #   corner_radius: 24
+
   # ── 按键配置（可选，不设置则使用默认值）──
   # corner_radius:      按键圆角半径（dp，默认 6），独立于 shadow.shape_radius
   # spacing_x:          按键横向间距（dp，默认 3），未设置时各键盘使用自身默认值
@@ -492,8 +527,18 @@ keyboard:
   # （handwriting 手写键盘的键面尺寸写在代码里，圆角同样认 handwriting 这个名字）；
   # 平板设备档另可写 <键盘名>_tablet（平板上覆盖同名基础覆盖，见下方示例）。
   # 例如：t9: { corner_radius: 8, spacing_x: 1, spacing_y: 2 }
+  # 单个按键也可在对应键盘的 keys.<id> 下写 corner_radius / background / background_dark
+  # 覆盖外观（见下方「26 键全键盘手势配置」说明），未写则沿用这里的全局值。
+  # alpha_dark:    深色主题下的键帽不透明度上限（%），不写时沿用 alpha
+  # alpha:         键帽不透明度**上限**（%，默认 100 = 不限制）。只压低不抬高：
+  #                浅色键帽 0xFFFFFF 会被压到该值；暗色键帽 0x60FFFFFF（38%）本来就是半透明，
+  #                配 72 时保持 38%，不会被顶亮
+  # rim:           键帽高光边强度（0-1，默认 0 = 不画）；玻璃键帽靠它立起质感
+  #                光走上下两条边（顶边亮、底边是余光），左右两条边留空
   key:
     corner_radius: 6
+    alpha: 100
+    rim: 0
     spacing_x: 3
     spacing_y: 4.25
     t9: { spacing_x: 2, spacing_y: 2 }
@@ -513,6 +558,8 @@ keyboard:
 
   # ── 按键阴影（可选，不设置则使用默认值）──
   # enabled:            是否启用阴影
+  #                     玻璃态（下面 key.alpha / alpha_dark 小于 100）下一律不画：
+  #                     投影是与键面同尺寸的实心块，会从半透明键帽里透出来，显灰、下沿发脏
   # elevation:          阴影高度（dp，默认 0.5）
   shadow:
     enabled: false
@@ -809,8 +856,10 @@ keyboard:
       row_align: stretch
       rows:
         - [[q, w], [e, r], [t, y], [u, i], [o, p]]
-        - [[a, s], [d, f], [g, h], [j, k], [l]]
-        - [[z, x], [c, v], [b, n], [m]]
+        - [[a, s], [d, f], [g, h], [j, k], l]
+        - [shift, [z, x], [c, v], [b, n], m, delete]
+        # 第四行（控制行）：与 26 键同形，缺了就没有空格 / 回车 / 中英切换
+        - [mode_change, comma, space, earth, enter]
     keys:
       # swipe_up 数字按行序排布：上排 1-5、中排 6-0
       qw: { tap: { label: "qw", value: "q" }, swipe_up: "1", long_press: { display: "bubble", values: [{ action: commit, value: "q" }, { action: commit, value: "w" }, { action: commit, value: "Q" }, { action: commit, value: "W" }] } }
@@ -827,6 +876,13 @@ keyboard:
       cv: { tap: { label: "cv", value: "c" }, swipe_up: "、", long_press: { display: "bubble", values: [{ action: commit, value: "c" }, { action: commit, value: "v" }, { action: commit, value: "C" }, { action: commit, value: "V" }] } }
       bn: { tap: { label: "bn", value: "b" }, swipe_up: "!", long_press: { display: "bubble", values: [{ action: commit, value: "b" }, { action: commit, value: "n" }, { action: commit, value: "B" }, { action: commit, value: "N" }] } }
       m:  { tap: { label: "m", value: "m" }, swipe_up: "#", long_press: { display: "bubble", values: [{ action: commit, value: "m" }, { action: commit, value: "M" }] } }
+      # ── 功能键（合并键段不继承 qwerty 段的手势，必须在此定义，否则 shift / 退格不显示）──
+      # 与字母键同宽：第三行 6~7 个键，比首行多一两个，同宽时视觉最接近全键盘
+      shift: { width: 1, tap: { action: command, value: shift_single }, double_tap: { action: command, value: shift_caps } }
+      delete: { width: 1, tap: { action: delete }, long_press: { values: [ { action: delete, label: "删除" } ] }, swipe_up: { action: clear_all, label: "上滑清空" }, swipe_down: { action: undo_clear, label: "下滑撤回" }, swipe_left: { action: command, value: clear_composition }, swipe_right: { action: command, value: clear_composition } }
+      mode_change: { width: 1.2, tap: { action: command, value: mode_change, bubble: false }, long_press: { display: bubble, values: [ { label: number, action: command, value: mode_change_number }, { label: common_symbol, action: command, value: mode_change_common_symbol } ] } }
+      space: { width: 3, tap: { action: space }, long_press: { label: "语音", action: voice, bubble: false } }
+      enter: { width: 1.2, tap: { action: enter, bubble: false } }
       comma: { tap: { label: "，", value: "," }, swipe_up: { label: "。", value: "." } , long_press: { display: "bubble", values: [{ action: commit, value: "," }, { action: commit, value: "." }] }}
       earth: { tap: { label: "@language", action: "toggle_ascii" }, long_press: { display: "bubble", values: [ { label: "选择输入法", action: "command", value: "show_ime_picker" } ] } }
 
@@ -840,7 +896,9 @@ keyboard:
       rows:
         - [q, [w, e], [r, t], [y, u], i, [o, p]]
         - [a, [s, d], [f, g], h, [j, k], l]
-        - [z, [x, c], v, [b, n], m]
+        - [shift, z, [x, c], v, [b, n], m, delete]
+        # 第四行（控制行）：与 26 键同形，缺了就没有空格 / 回车 / 中英切换
+        - [mode_change, comma, space, earth, enter]
     keys:
       # swipe_up 数字按行序排布：上排 1-6、中排 7-0
       q:  { tap: { label: "q", value: "q" }, swipe_up: "1", long_press: { display: "bubble", values: [{ action: commit, value: "q" }, { action: commit, value: "Q" }] } }
@@ -860,6 +918,13 @@ keyboard:
       v:  { tap: { label: "v", value: "v" }, swipe_up: "?", long_press: { display: "bubble", values: [{ action: commit, value: "v" }, { action: commit, value: "V" }] } }
       bn: { tap: { label: "bn", value: "b" }, swipe_up: "!", long_press: { display: "bubble", values: [{ action: commit, value: "b" }, { action: commit, value: "n" }, { action: commit, value: "B" }, { action: commit, value: "N" }] } }
       m:  { tap: { label: "m", value: "m" }, swipe_up: "#", long_press: { display: "bubble", values: [{ action: commit, value: "m" }, { action: commit, value: "M" }] } }
+      # ── 功能键（合并键段不继承 qwerty 段的手势，必须在此定义，否则 shift / 退格不显示）──
+      # 与字母键同宽：第三行 6~7 个键，比首行多一两个，同宽时视觉最接近全键盘
+      shift: { width: 1, tap: { action: command, value: shift_single }, double_tap: { action: command, value: shift_caps } }
+      delete: { width: 1, tap: { action: delete }, long_press: { values: [ { action: delete, label: "删除" } ] }, swipe_up: { action: clear_all, label: "上滑清空" }, swipe_down: { action: undo_clear, label: "下滑撤回" }, swipe_left: { action: command, value: clear_composition }, swipe_right: { action: command, value: clear_composition } }
+      mode_change: { width: 1.2, tap: { action: command, value: mode_change, bubble: false }, long_press: { display: bubble, values: [ { label: number, action: command, value: mode_change_number }, { label: common_symbol, action: command, value: mode_change_common_symbol } ] } }
+      space: { width: 3, tap: { action: space }, long_press: { label: "语音", action: voice, bubble: false } }
+      enter: { width: 1.2, tap: { action: enter, bubble: false } }
       comma: { tap: { label: "，", value: "," }, swipe_up: { label: "。", value: "." } , long_press: { display: "bubble", values: [{ action: commit, value: "," }, { action: commit, value: "." }] }}
       earth: { tap: { label: "@language", action: "toggle_ascii" }, long_press: { display: "bubble", values: [ { label: "选择输入法", action: "command", value: "show_ime_picker" } ] } }
 
@@ -873,7 +938,9 @@ keyboard:
       rows:
         - [q, [w, e], [r, t], y, u, [i, o], p]
         - [a, [s, d], [f, g], h, [j, k], l]
-        - [z, [x, c], v, [b, n], m]
+        - [shift, z, [x, c], v, [b, n], m, delete]
+        # 第四行（控制行）：与 26 键同形，缺了就没有空格 / 回车 / 中英切换
+        - [mode_change, comma, space, earth, enter]
     keys:
       # swipe_up 数字按行序排布：上排 1-7、中排 8-0
       q:  { tap: { label: "q", value: "q" }, swipe_up: "1", long_press: { display: "bubble", values: [{ action: commit, value: "q" }, { action: commit, value: "Q" }] } }
@@ -894,8 +961,54 @@ keyboard:
       v:  { tap: { label: "v", value: "v" }, swipe_up: "?", long_press: { display: "bubble", values: [{ action: commit, value: "v" }, { action: commit, value: "V" }] } }
       bn: { tap: { label: "bn", value: "b" }, swipe_up: "!", long_press: { display: "bubble", values: [{ action: commit, value: "b" }, { action: commit, value: "n" }, { action: commit, value: "B" }, { action: commit, value: "N" }] } }
       m:  { tap: { label: "m", value: "m" }, swipe_up: "#", long_press: { display: "bubble", values: [{ action: commit, value: "m" }, { action: commit, value: "M" }] } }
+      # ── 功能键（合并键段不继承 qwerty 段的手势，必须在此定义，否则 shift / 退格不显示）──
+      # 与字母键同宽：第三行 6~7 个键，比首行多一两个，同宽时视觉最接近全键盘
+      shift: { width: 1, tap: { action: command, value: shift_single }, double_tap: { action: command, value: shift_caps } }
+      delete: { width: 1, tap: { action: delete }, long_press: { values: [ { action: delete, label: "删除" } ] }, swipe_up: { action: clear_all, label: "上滑清空" }, swipe_down: { action: undo_clear, label: "下滑撤回" }, swipe_left: { action: command, value: clear_composition }, swipe_right: { action: command, value: clear_composition } }
+      mode_change: { width: 1.2, tap: { action: command, value: mode_change, bubble: false }, long_press: { display: bubble, values: [ { label: number, action: command, value: mode_change_number }, { label: common_symbol, action: command, value: mode_change_common_symbol } ] } }
+      space: { width: 3, tap: { action: space }, long_press: { label: "语音", action: voice, bubble: false } }
+      enter: { width: 1.2, tap: { action: enter, bubble: false } }
       comma: { tap: { label: "，", value: "," }, swipe_up: { label: "。", value: "." } , long_press: { display: "bubble", values: [{ action: commit, value: "," }, { action: commit, value: "." }] }}
       earth: { tap: { label: "@language", action: "toggle_ascii" }, long_press: { display: "bubble", values: [ { label: "选择输入法", action: "command", value: "show_ime_picker" } ] } }
+
+  # ── 大写数字键盘（对应方案 numbers）──
+  # numbers 方案没有词库，数字与单位都由方案自身的 punctuator 上屏：
+  # 数字键点按经引擎输出壹贰叁…；单位键的 value 是方案 punctuator 的按键，输出形式
+  # 跟随方案菜单里的【壹贰叁 / 一二三】开关（切到一二三即十、百、千）。
+  # 方案里「元/月/亿」「整/之」是同一键的多候选，这里拆成独立键：不配置 keys，
+  # 点按按键面字直接上屏（这几个字在两种模式下写法一致）。
+  numbers_pad:
+    schemas: [numbers]
+    button_layout: standard
+    layout:
+      # 数字行 10 键、单位行 9 键，按行铺满整行
+      row_align: stretch
+      rows:
+        - [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
+        - [拾, 佰, 仟, 万, 元, 月, 亿, 角, 分]
+        - [年, 日, 号, 第, 点, 整, 之, 星期, delete]
+        # 第四行（控制行）：与全键盘同形，缺了就没有空格 / 回车 / 中英切换
+        - [mode_change, space, earth, enter]
+    keys:
+      # 拾/佰/仟 在一二三模式下变为十/百/千，所以固定走方案按键
+      拾: { tap: { value: "s", action: send_rime } }
+      佰: { tap: { value: "b", action: send_rime } }
+      仟: { tap: { value: "q", action: send_rime } }
+      万: { tap: { value: "w", action: send_rime } }
+      角: { tap: { value: "j", action: send_rime } }
+      分: { tap: { value: "f", action: send_rime } }
+      年: { tap: { value: "n", action: send_rime } }
+      日: { tap: { value: "r", action: send_rime } }
+      号: { tap: { value: "h", action: send_rime } }
+      第: { tap: { value: "d", action: send_rime } }
+      点: { tap: { value: ".", action: send_rime } }
+      星期: { width: 1.4, tap: { value: "x", action: send_rime } }
+      # ── 功能键（合并键段不继承 qwerty 段的手势，必须在此定义）──
+      delete: { tap: { action: delete }, long_press: { values: [ { action: delete, label: "删除" } ] }, swipe_up: { action: clear_all, label: "上滑清空" }, swipe_down: { action: undo_clear, label: "下滑撤回" }, swipe_left: { action: command, value: clear_composition }, swipe_right: { action: command, value: clear_composition } }
+      mode_change: { tap: { action: command, value: mode_change, bubble: false }, long_press: { display: bubble, values: [ { label: number, action: command, value: mode_change_number }, { label: common_symbol, action: command, value: mode_change_common_symbol } ] } }
+      space: { tap: { action: space }, long_press: { label: "语音", action: voice, bubble: false } }
+      earth: { tap: { label: "@language", action: "toggle_ascii" }, long_press: { display: "bubble", values: [ { label: "选择输入法", action: "command", value: "show_ime_picker" } ] } }
+      enter: { tap: { action: enter, bubble: false } }
 
   # 九键（T9）键盘配置
   # 注意：本键盘不支持 button_layout（按键布局模式），固定 standard 键面布局；
@@ -1041,8 +1154,9 @@ keyboard:
       enter: { tap: { action: send_rime, value: enter, label: "确定" } }
 
   # ── 常用符号键盘（rows 行布局；中英共用一套，不再分中/英两段、没有 En 键）──
-  # 符号默认用**中文形态**（＠＃＄… 、＊“”！？），只有 `,` 与 `.` 保留半角 ASCII
-  #（写代码/英文时更顺手）。符号键是值键（点按直接上屏）；功能键 back / number(切数字面板) /
+  # 符号默认用**中文形态**（＃＄…、＊“”！？）；`@`、`,`、`.` 保留半角 ASCII
+  #（@ 需半角才能触发聊天工具的 @ 提醒；写代码/英文时 , . 更顺手）。
+  # 符号键是值键（点按直接上屏）；功能键 back / number(切数字面板) /
   # open_symbols / space_key(空格) / delete / enter 行为内置，keys.<id> 只用来覆盖宽度与键面文字。
   # 键间距沿用 keyboard.key.symbol（面板旧名，与段名不同，保持老配置兼容）。
   common_symbols:
@@ -1050,7 +1164,7 @@ keyboard:
     layout:
       rows:
         - [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
-        - ["＠", "＃", "＄", "＆", "＿", "－", "＋", "（", "）", "／"]
+        - ["@", "＃", "＄", "＆", "＿", "－", "＋", "（", "）", "／"]
         # 引号成对：左双引号 + 右双引号（旧配置误用了 左双 + 右单）
         - [open_symbols, "＊", "“", "”", "！", "？", ",", ".", delete]
         - [back, number, space_key, enter]
@@ -1103,13 +1217,13 @@ keyboard:
       # 其余（符号 / 运算符 / 功能列 delete·enter·space_key / 光标键 / back_right）都是标准键宽 = 1
 
   # 常用符号键盘（平板）：12 列 × 4 行，中英共用一套（与手机同一套字形：
-  # 符号默认中文形态，`,/` 与 `.` 保留半角）
+  # 符号默认中文形态，`@`、`,` 与 `.` 保留半角）
   common_symbols_tablet:
     type: full
     layout:
       rows:
         - [tab, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, delete]
-        - [caps, "＠", "＃", "＄", "＿", "＆", "－", "＋", "（", "）", enter]
+        - [caps, "@", "＃", "＄", "＿", "＆", "－", "＋", "（", "）", enter]
         # 与手机同序：符号（含平板多出的 ：；／），行尾固定 "， , ."（, 与 . 保留半角）
         - [open_symbols, "＊", "“", "”", "：", "；", "！", "？", "／", ",", "."]
         - [back, number, space_key, cursor_left, cursor_right, back_right]

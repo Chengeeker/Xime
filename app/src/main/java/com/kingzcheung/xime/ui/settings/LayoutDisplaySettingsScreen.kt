@@ -1,14 +1,9 @@
 package com.kingzcheung.xime.ui.settings
 
-import com.kingzcheung.xime.R
-import com.kingzcheung.xime.i18n.tr
-import com.kingzcheung.xime.ui.theme.hapticAction
-import com.kingzcheung.xime.ui.theme.hapticToggle
-
-
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,38 +11,53 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.twotone.Straighten
-import androidx.compose.material.icons.twotone.Storefront
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.kingzcheung.xime.R
+import com.kingzcheung.xime.i18n.tr
 import com.kingzcheung.xime.settings.SettingsPreferences
+import com.kingzcheung.xime.ui.theme.hapticAction
+import com.kingzcheung.xime.ui.theme.hapticToggle
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.platform.LocalConfiguration
 import com.kingzcheung.xime.ui.keyboard.KeyboardResizeBounds
+import kotlin.math.roundToInt
 
+/**
+ * 「布局与显示」。
+ *
+ * 一卡一项：卡片里只有「标题 → 预览 → 控件」三层，没有组内分割线、没有行首图标，
+ * 预览永远紧贴它所属的那一项，避免出现"这图到底是谁的"以及图标+分割线的重复噪音。
+ * 提示文案只保留真正需要说明的短句，能由预览表达的一律不写。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LayoutDisplaySettingsContent(
@@ -62,6 +72,40 @@ fun LayoutDisplaySettingsContent(
     }
     val marginMax = remember(configuration.screenWidthDp) {
         KeyboardResizeBounds.maxHorizontalMarginDp(configuration.screenWidthDp)
+    }
+
+    val letterSizeLevels = SettingsPreferences.QWERTY_LETTER_SIZE_LEVELS
+    val pageSizePref = SettingsPreferences.getPageSize(context)
+        .takeIf { it > 0 } ?: SettingsPreferences.DEFAULT_PAGE_SIZE
+
+    var hardwareKeyboardDetection by remember {
+        mutableStateOf(SettingsPreferences.isHardwareKeyboardDetectionEnabled(context))
+    }
+
+    var inlineAutofillSuggestionsEnabled by remember {
+        mutableStateOf(SettingsPreferences.isInlineAutofillSuggestionsEnabled(context))
+    }
+    var landscapeSplitKeyboard by remember {
+        mutableStateOf(SettingsPreferences.isLandscapeSplitKeyboardEnabled(context))
+    }
+    var keyboardFlushBottom by remember {
+        mutableStateOf(SettingsPreferences.isKeyboardFlushBottom(context))
+    }
+    var letterSizeLevel by remember {
+        mutableIntStateOf(SettingsPreferences.getQwertyLetterSizeLevel(context))
+    }
+    var candidateTextSize by remember {
+        mutableFloatStateOf(SettingsPreferences.getCandidateTextSize(context).toFloat())
+    }
+    var pageSize by remember { mutableFloatStateOf(pageSizePref.toFloat()) }
+    var showComments by remember {
+        mutableStateOf(SettingsPreferences.showCandidateComments(context))
+    }
+    var inputTextLocation by remember {
+        mutableStateOf(SettingsPreferences.getInputTextLocation(context))
+    }
+    var autoNumberKeyboard by remember {
+        mutableStateOf(SettingsPreferences.isAutoNumberKeyboardEnabled(context))
     }
 
     Scaffold(
@@ -89,7 +133,8 @@ fun LayoutDisplaySettingsContent(
                 .fillMaxSize()
                 .padding(paddingValues)
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
                 SettingsSection(title = "键盘尺寸", content = {
@@ -154,109 +199,6 @@ fun LayoutDisplaySettingsContent(
             }
 
             item {
-                SettingsSection(title = "键盘布局", content = {
-                    var hardwareKeyboardDetectionEnabled by remember {
-                        mutableStateOf(SettingsPreferences.isHardwareKeyboardDetectionEnabled(context))
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = tr(R.string.s_shitijianpanjiance), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            Text(text = tr(R.string.s_guanbihoubujianceshitijianpan_6aaf1), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = hardwareKeyboardDetectionEnabled,
-                            onCheckedChange = hapticToggle(Switch@ { enabled ->
-                                hardwareKeyboardDetectionEnabled = enabled
-                                SettingsPreferences.setHardwareKeyboardDetectionEnabled(context, enabled)
-                            })
-                        )
-                    }
-
-                    var landscapeSplitKeyboardEnabled by remember {
-                        mutableStateOf(SettingsPreferences.isLandscapeSplitKeyboardEnabled(context))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = tr(R.string.s_hengpingshiyongfentijianpan),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = tr(R.string.s_guanbihou_hengpingjiangxianshi_e98c9),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = landscapeSplitKeyboardEnabled,
-                            onCheckedChange = hapticToggle(Switch@ { enabled ->
-                                landscapeSplitKeyboardEnabled = enabled
-                                SettingsPreferences.setLandscapeSplitKeyboardEnabled(context, enabled)
-                            })
-                        )
-                    }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 16.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-
-                    var keyboardFlushBottom by remember {
-                        mutableStateOf(SettingsPreferences.isKeyboardFlushBottom(context))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = tr(R.string.s_jianpantiedixianshi),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = tr(R.string.s_yincangdibudaohanglanhuoshoush_daf00),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = keyboardFlushBottom,
-                            onCheckedChange = { enabled ->
-                                keyboardFlushBottom = enabled
-                                SettingsPreferences.setKeyboardFlushBottom(context, enabled)
-                            }
-                        )
-                    }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 16.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                    SettingsItem(
-                        icon = Icons.TwoTone.Storefront,
-                        title = tr(R.string.s_bujushichang),
-                        subtitle = tr(R.string.s_qushangdiangengduobuju),
-                        onClick = onNavigateToMarket,
-                        showArrow = true,
-                    )
-                })
-            }
-
-            item {
                 SettingsSection(title = "键盘输入", content = {
                     var numberLayout by remember { mutableStateOf(SettingsPreferences.getNumberKeyboardLayout(context)) }
                     Text("数字键盘布局", Modifier.padding(start = 16.dp, top = 16.dp), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
@@ -307,232 +249,348 @@ fun LayoutDisplaySettingsContent(
             }
 
             item {
-                SettingsSection(title = "候选词", content = {
-                    val candidateTextSizePref = SettingsPreferences.getCandidateTextSize(context)
-                    var candidateTextSize by remember(candidateTextSizePref) {
-                        mutableStateOf(candidateTextSizePref.toFloat())
-                    }
-
-                    Column(
-                        modifier = Modifier.padding(16.dp)
-                    ) {
-                        Text(
-                            text = tr(R.string.s_houxuanzidaxiao),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
+                SettingCard(
+                    title = tr(R.string.s_shitijianpanjiance),
+                    subtitle = tr(R.string.s_guanbihoubujianceshitijianpan_6aaf1),
+                    onClick = {
+                        val enabled = !hardwareKeyboardDetection
+                        hardwareKeyboardDetection = enabled
+                        SettingsPreferences.setHardwareKeyboardDetectionEnabled(context, enabled)
+                    },
+                    trailing = {
+                        SettingSwitch(
+                            checked = hardwareKeyboardDetection,
+                            onCheckedChange = { enabled ->
+                                hardwareKeyboardDetection = enabled
+                                SettingsPreferences.setHardwareKeyboardDetectionEnabled(
+                                    context, enabled
+                                )
+                            }
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        CandidateTextSizeCard(
-                            candidateTextSize = candidateTextSize,
+                    }
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.inline_autofill_suggestions_title),
+                    subtitle = tr(R.string.inline_autofill_suggestions_summary),
+                    onClick = {
+                        val enabled = !inlineAutofillSuggestionsEnabled
+                        inlineAutofillSuggestionsEnabled = enabled
+                        SettingsPreferences.setInlineAutofillSuggestionsEnabled(context, enabled)
+                    },
+                    trailing = {
+                        SettingSwitch(
+                            checked = inlineAutofillSuggestionsEnabled,
+                            onCheckedChange = { enabled ->
+                                inlineAutofillSuggestionsEnabled = enabled
+                                SettingsPreferences.setInlineAutofillSuggestionsEnabled(context, enabled)
+                            }
+                        )
+                    }
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.s_hengpingshiyongfentijianpan),
+                    onClick = {
+                        val enabled = !landscapeSplitKeyboard
+                        landscapeSplitKeyboard = enabled
+                        SettingsPreferences.setLandscapeSplitKeyboardEnabled(context, enabled)
+                    },
+                    trailing = {
+                        SettingSwitch(
+                            checked = landscapeSplitKeyboard,
+                            onCheckedChange = { enabled ->
+                                landscapeSplitKeyboard = enabled
+                                SettingsPreferences.setLandscapeSplitKeyboardEnabled(
+                                    context, enabled
+                                )
+                            }
+                        )
+                    },
+                    content = { SplitKeyboardPreview(splitEnabled = landscapeSplitKeyboard) }
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.s_jianpantiedixianshi),
+                    onClick = {
+                        val enabled = !keyboardFlushBottom
+                        keyboardFlushBottom = enabled
+                        SettingsPreferences.setKeyboardFlushBottom(context, enabled)
+                    },
+                    trailing = {
+                        SettingSwitch(
+                            checked = keyboardFlushBottom,
+                            onCheckedChange = { enabled ->
+                                keyboardFlushBottom = enabled
+                                SettingsPreferences.setKeyboardFlushBottom(context, enabled)
+                            }
+                        )
+                    },
+                    content = { FlushBottomPreview(flushBottom = keyboardFlushBottom) }
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.s_qwerty_letter_size),
+                    value = "${SettingsPreferences.qwertyLetterSizePercent(letterSizeLevel)}%",
+                    content = {
+                        KeycapPreview(
+                            letterScale = SettingsPreferences
+                                .qwertyLetterSizePercent(letterSizeLevel) / 100f
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HapticStepSlider(
+                            value = letterSizeLevel.toFloat(),
+                            onValueChange = { letterSizeLevel = it.roundToInt() },
+                            onValueChangeFinished = {
+                                SettingsPreferences.setQwertyLetterSizeLevel(context, letterSizeLevel)
+                            },
+                            valueRange = letterSizeLevels.first.toFloat()..letterSizeLevels.last.toFloat(),
+                            steps = letterSizeLevels.last - letterSizeLevels.first - 1,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.s_houxuanzidaxiao),
+                    value = "${candidateTextSize.roundToInt()}sp",
+                    content = {
+                        // 字号与编码注释共用这张预览：两项都只影响"候选长什么样"
+                        CandidateLinePreview(
+                            candidateTextSize = candidateTextSize.roundToInt(),
+                            candidateCount = 4,
+                            showComments = showComments,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
                         HapticStepSlider(
                             value = candidateTextSize,
                             onValueChange = { candidateTextSize = it },
                             onValueChangeFinished = {
-                                SettingsPreferences.setCandidateTextSize(context, candidateTextSize.toInt())
+                                SettingsPreferences.setCandidateTextSize(
+                                    context, candidateTextSize.roundToInt()
+                                )
                             },
                             valueRange = 12f..22f,
-                            steps = 9
+                            steps = 9,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 16.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-
-                    var showComments by remember {
-                        mutableStateOf(SettingsPreferences.showCandidateComments(context))
-                    }
-
-                    Text(
-                        text = tr(R.string.s_bianmazhushi),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp)
-                    )
-                    Text(
-                        text = tr(R.string.s_zaihouxuancipangxianshiduiying_de529),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 16.dp, bottom = 12.dp)
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(100.dp)
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CommentDisplayCard(
-                            title = tr(R.string.s_xianshi),
-                            isSelected = showComments,
-                            showComment = true,
-                            onClick = {
-                                showComments = true
-                                SettingsPreferences.setShowCandidateComments(context, true)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        CommentDisplayCard(
-                            title = tr(R.string.s_yincang),
-                            isSelected = !showComments,
-                            showComment = false,
-                            onClick = {
-                                showComments = false
-                                SettingsPreferences.setShowCandidateComments(context, false)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 16.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-
-                    var inputTextLocation by remember {
-                        mutableStateOf(SettingsPreferences.getInputTextLocation(context))
-                    }
-
-                    Text(
-                        text = tr(R.string.s_bianmaxianshi),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp)
-                    )
-                    Text(
-                        text = tr(R.string.s_xuanzeshurubianmadexianshiweizhi),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 16.dp, bottom = 12.dp)
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp)
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CodeDisplayCard(
-                            title = tr(R.string.s_xianshizaishurukuang),
-                            isSelected = inputTextLocation == SettingsPreferences.INPUT_TEXT_INPUT_BOX,
-                            showCodeInInputBox = true,
-                            onClick = {
-                                inputTextLocation = SettingsPreferences.INPUT_TEXT_INPUT_BOX
-                                SettingsPreferences.setInputTextLocation(context, SettingsPreferences.INPUT_TEXT_INPUT_BOX)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        CodeDisplayCard(
-                            title = tr(R.string.s_xianshizaihouxuanlan),
-                            isSelected = inputTextLocation == SettingsPreferences.INPUT_TEXT_CANDIDATE_BAR,
-                            showCodeInInputBox = false,
-                            onClick = {
-                                inputTextLocation = SettingsPreferences.INPUT_TEXT_CANDIDATE_BAR
-                                SettingsPreferences.setInputTextLocation(context, SettingsPreferences.INPUT_TEXT_CANDIDATE_BAR)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 16.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-
-                    val pageSizePref = SettingsPreferences.getPageSize(context)
-                    val effectiveValue = if (pageSizePref == 0) 20f else pageSizePref.toFloat()
-                    var pageSizeSlider by remember(effectiveValue) {
-                        mutableStateOf(effectiveValue)
-                    }
-
-                    Column(
-                        modifier = Modifier.padding(16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = tr(R.string.s_meiyehouxuancishu),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = tr(R.string.s_ge, pageSizeSlider.toInt()),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        HapticStepSlider(
-                            value = pageSizeSlider,
-                            onValueChange = { pageSizeSlider = it },
-                            onValueChangeFinished = {
-                                val intValue = pageSizeSlider.toInt()
-                                SettingsPreferences.setPageSize(context, intValue)
-                            },
-                            valueRange = 5f..50f,
-                            steps = 44
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = tr(R.string.s_xiugaihouxudaofanganshezhizhon_603c8),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    }
-                })
+                )
             }
 
             item {
-                SettingsSection(title = tr(R.string.s_shurukuangshipei), content = {
-                    var autoNumberKeyboard by remember {
-                        mutableStateOf(SettingsPreferences.isAutoNumberKeyboardEnabled(context))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = tr(R.string.s_shuzikuangzidongshuzijianpan),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = tr(R.string.s_jinruhaoma_yanzhengmadengshuzi_1aed9),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = autoNumberKeyboard,
-                            onCheckedChange = hapticToggle(Switch@ { newValue ->
-                                autoNumberKeyboard = newValue
-                                SettingsPreferences.setAutoNumberKeyboardEnabled(context, newValue)
-                            })
+                SettingCard(
+                    title = tr(R.string.s_bianmazhushi),
+                    subtitle = tr(R.string.s_zaihouxuancipangxianshiduiying_de529),
+                    onClick = {
+                        val show = !showComments
+                        showComments = show
+                        SettingsPreferences.setShowCandidateComments(context, show)
+                    },
+                    trailing = {
+                        SettingSwitch(
+                            checked = showComments,
+                            onCheckedChange = { show ->
+                                showComments = show
+                                SettingsPreferences.setShowCandidateComments(context, show)
+                            }
                         )
                     }
-                })
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.s_meiyehouxuancishu),
+                    value = tr(R.string.s_ge, pageSize.roundToInt()),
+                    content = {
+                        HapticStepSlider(
+                            value = pageSize,
+                            onValueChange = { pageSize = it },
+                            onValueChangeFinished = {
+                                SettingsPreferences.setPageSize(context, pageSize.roundToInt())
+                            },
+                            valueRange = 5f..50f,
+                            steps = 44,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                )
+            }
+
+            item {
+                val codeInInputBox =
+                    inputTextLocation == SettingsPreferences.INPUT_TEXT_INPUT_BOX
+                SettingCard(
+                    title = tr(R.string.s_bianmaxianshi_zai_shurukuang),
+                    subtitle = tr(R.string.s_guanbishi_xianshi_zai_houxuanlan),
+                    onClick = {
+                        val toInputBox = !codeInInputBox
+                        inputTextLocation = if (toInputBox) {
+                            SettingsPreferences.INPUT_TEXT_INPUT_BOX
+                        } else {
+                            SettingsPreferences.INPUT_TEXT_CANDIDATE_BAR
+                        }
+                        SettingsPreferences.setInputTextLocation(context, inputTextLocation)
+                    },
+                    trailing = {
+                        SettingSwitch(
+                            checked = codeInInputBox,
+                            onCheckedChange = { toInputBox ->
+                                inputTextLocation = if (toInputBox) {
+                                    SettingsPreferences.INPUT_TEXT_INPUT_BOX
+                                } else {
+                                    SettingsPreferences.INPUT_TEXT_CANDIDATE_BAR
+                                }
+                                SettingsPreferences.setInputTextLocation(
+                                    context, inputTextLocation
+                                )
+                            }
+                        )
+                    },
+                    content = { CodePositionPreview(codeInInputBox = codeInInputBox) }
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.s_shuzikuangzidongshuzijianpan),
+                    subtitle = tr(R.string.s_jinruhaoma_yanzhengmadengshuzi_1aed9),
+                    onClick = {
+                        val enabled = !autoNumberKeyboard
+                        autoNumberKeyboard = enabled
+                        SettingsPreferences.setAutoNumberKeyboardEnabled(context, enabled)
+                    },
+                    trailing = {
+                        SettingSwitch(
+                            checked = autoNumberKeyboard,
+                            onCheckedChange = { enabled ->
+                                autoNumberKeyboard = enabled
+                                SettingsPreferences.setAutoNumberKeyboardEnabled(context, enabled)
+                            }
+                        )
+                    }
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.s_bujushichang),
+                    onClick = onNavigateToMarket,
+                    trailing = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
             }
         }
     }
+}
+
+/**
+ * 一项一张卡：标题（可带当前值/开关）+ 可选的预览与控件。
+ *
+ * 卡片本身可点（[onClick]）时整块都能触发，和右上角的开关等价。
+ */
+@Composable
+private fun SettingCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    value: String? = null,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    content: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val body: @Composable ColumnScope.() -> Unit = {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = settingsSecondaryColor()
+                    )
+                }
+            }
+            if (value != null) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (trailing != null) {
+                if (value != null) Spacer(modifier = Modifier.width(10.dp))
+                trailing()
+            }
+        }
+        if (content != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            content()
+        }
+    }
+
+    val cardModifier = modifier.fillMaxWidth()
+    val shape = RoundedCornerShape(24.dp)
+    val color = MaterialTheme.colorScheme.settingsCardColor()
+    val inner: @Composable () -> Unit = {
+        Column(modifier = Modifier.padding(16.dp)) { body() }
+    }
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            modifier = cardModifier,
+            shape = shape,
+            color = color,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            content = inner
+        )
+    } else {
+        Surface(
+            modifier = cardModifier,
+            shape = shape,
+            color = color,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            content = inner
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = hapticToggle(onCheckedChange),
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = MaterialTheme.colorScheme.primary,
+            checkedTrackColor = MaterialTheme.colorScheme.primaryContainer
+        )
+    )
 }
 
 @Composable

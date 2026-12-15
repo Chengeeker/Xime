@@ -182,6 +182,7 @@ fun PanelKeyboardLayout(
         fontSize = valueFontSize,
         ctrlFontSize = if (effectiveSection.startsWith("number")) null else 14.sp,
         section = effectiveSection,
+        isDarkTheme = uiState.isDarkTheme,
     )
 
     CompositionLocalProvider(
@@ -311,18 +312,23 @@ private fun PanelKeyCell(id: String, env: QwertyRowEnv, modifier: Modifier = Mod
     val binding = KeysConfigHelper.getGestureFor(env.section, id, env.isAsciiMode)
     val tap = binding?.tap
     val commit = tap?.value?.takeIf { it.isNotEmpty() } ?: id
-    KeyButton(
-        text = commit,
-        onClick = { dispatchKeyActionOrPress(tap, commit, env.onKeyPress, env.onCommitText, env.onGestureAction) },
-        backgroundColor = env.keyBackgroundColor,
-        textColor = env.keyTextColor,
-        modifier = modifier,
-        fontSize = env.fontSize,
-        onPress = { env.onKeyPressDown?.invoke(commit) },
-        shadowEnabled = env.shadowEnabled,
-        shadowElevation = env.shadowElevation,
-        shadowShapeRadius = env.shadowShapeRadius,
-    )
+    // 按键级外观覆盖：数字/运算符等面板值键同样支持 keys.<id> 的圆角与背景
+    val style = keyStyleOverride(env.section, id, env.isAsciiMode, env.isDarkTheme)
+    val radius = style.cornerRadius ?: LocalKeyCornerRadius.current
+    CompositionLocalProvider(LocalKeyCornerRadius provides radius) {
+        KeyButton(
+            text = commit,
+            onClick = { dispatchKeyActionOrPress(tap, commit, env.onKeyPress, env.onCommitText, env.onGestureAction) },
+            backgroundColor = style.background ?: env.keyBackgroundColor,
+            textColor = style.textColor ?: env.keyTextColor,
+            modifier = modifier,
+            fontSize = env.fontSize,
+            onPress = { env.onKeyPressDown?.invoke(commit) },
+            shadowEnabled = env.shadowEnabled,
+            shadowElevation = env.shadowElevation,
+            shadowShapeRadius = style.cornerRadius ?: env.shadowShapeRadius,
+        )
+    }
 }
 
 /** rows 模式横屏分体：与主键盘分体同构（左右两半 0.42 + 中间 0.16，行内容拆半）。 */
@@ -398,17 +404,10 @@ private fun ColumnsPanelContent(layout: PanelLayoutConfig, env: QwertyRowEnv, mo
                                 item.forEachIndexed { keyIdx, keyId ->
                                     OperatorPillarKey(
                                         text = keyId,
-                                        onClick = { env.onKeyPress(keyId) },
-                                        backgroundColor = env.keyBackgroundColor,
-                                        textColor = env.keyTextColor,
+                                        env = env,
                                         modifier = Modifier.weight(1f),
-                                        onPress = { env.onKeyPressDown?.invoke(keyId) },
                                         isFirst = itemIdx == 0 && keyIdx == 0,
                                         isLast = itemIdx == pillarItems.lastIndex && keyIdx == item.lastIndex,
-                                        fontSize = 18.sp,
-                                        shadowEnabled = env.shadowEnabled,
-                                        shadowElevation = env.shadowElevation,
-                                        shadowShapeRadius = env.shadowShapeRadius,
                                     )
                                 }
                             }
@@ -419,17 +418,10 @@ private fun ColumnsPanelContent(layout: PanelLayoutConfig, env: QwertyRowEnv, mo
                         itemsIndexed(pillarKeys) { index, keyId ->
                             OperatorPillarKey(
                                 text = keyId,
-                                onClick = { env.onKeyPress(keyId) },
-                                backgroundColor = env.keyBackgroundColor,
-                                textColor = env.keyTextColor,
+                                env = env,
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
-                                onPress = { env.onKeyPressDown?.invoke(keyId) },
                                 isFirst = index == 0,
                                 isLast = index == pillarKeys.lastIndex,
-                                fontSize = 18.sp,
-                                shadowEnabled = env.shadowEnabled,
-                                shadowElevation = env.shadowElevation,
-                                shadowShapeRadius = env.shadowShapeRadius,
                             )
                         }
                     }
@@ -530,22 +522,20 @@ internal fun PanelBackCell(env: QwertyRowEnv, modifier: Modifier = Modifier, id:
 @Composable
 private fun OperatorPillarKey(
     text: String,
-    onClick: () -> Unit,
-    backgroundColor: Color,
-    textColor: Color,
-    modifier: Modifier = Modifier,
-    onPress: (() -> Unit)? = null,
-    isFirst: Boolean = false,
-    isLast: Boolean = false,
-    fontSize: TextUnit = 18.sp,
-    shadowEnabled: Boolean = false,
-    shadowElevation: Dp = 1.dp,
-    shadowShapeRadius: Dp = 8.dp,
+    env: QwertyRowEnv,
+    modifier: Modifier,
+    isFirst: Boolean,
+    isLast: Boolean,
 ) {
+    val style = keyStyleOverride(env.section, text, env.isAsciiMode, env.isDarkTheme)
+    val backgroundColor = style.background ?: env.keyBackgroundColor
+    val textColor = style.textColor ?: env.keyTextColor
+    val cornerRadius = style.cornerRadius ?: LocalKeyCornerRadius.current
+    val shadowShapeRadius = style.cornerRadius ?: env.shadowShapeRadius
+    val shadowElevation = env.shadowElevation
     var isPressed by remember { mutableStateOf(false) }
-    val currentOnClick by rememberUpdatedState(onClick)
-    val currentOnPress by rememberUpdatedState(onPress)
-    val cornerRadius = LocalKeyCornerRadius.current
+    val currentOnClick by rememberUpdatedState(env.onKeyPress)
+    val currentOnPress by rememberUpdatedState(env.onKeyPressDown)
     val shape = RoundedCornerShape(
         topStart = if (isFirst) cornerRadius else 0.dp,
         topEnd = if (isFirst) cornerRadius else 0.dp,
@@ -553,8 +543,9 @@ private fun OperatorPillarKey(
         bottomEnd = if (isLast) cornerRadius else 0.dp,
     )
     val density = LocalDensity.current
-    val shadowModifier = remember(shadowEnabled, shadowElevation, shadowShapeRadius, density, backgroundColor) {
-        if (shadowEnabled) {
+    val drawShadow = keyShadowEnabled(env.shadowEnabled)
+    val shadowModifier = remember(drawShadow, shadowElevation, shadowShapeRadius, density, backgroundColor) {
+        if (drawShadow) {
             val offsetPx = with(density) { shadowElevation.toPx() }
             val cornerPx = with(density) { shadowShapeRadius.toPx() }
             val color = crispShadowColor(backgroundColor)
@@ -573,16 +564,16 @@ private fun OperatorPillarKey(
             .fillMaxWidth()
             .then(shadowModifier)
             .clip(shape)
-            .background(if (isPressed) backgroundColor.copy(alpha = 0.7f) else backgroundColor)
-            .pointerInput(Unit) {
+            .background(glassFillPressed(backgroundColor, isPressed))
+            .pointerInput(text) {
                 detectTapGestures(
                     onPress = {
                         isPressed = true
-                        currentOnPress?.invoke()
+                        currentOnPress?.invoke(text)
                         tryAwaitRelease()
                         isPressed = false
                     },
-                    onTap = { currentOnClick() },
+                    onTap = { currentOnClick(text) },
                 )
             },
         contentAlignment = Alignment.Center,
@@ -590,7 +581,7 @@ private fun OperatorPillarKey(
         Text(
             text = text,
             color = textColor,
-            fontSize = fontSize,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Normal,
             modifier = Modifier.padding(vertical = 2.dp),
             fontFamily = AppFonts.keyFontFamily,

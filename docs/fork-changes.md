@@ -1,8 +1,8 @@
 # Xime fork 维护说明
 
 本仓库基于 [Xime](https://github.com/ximeiorg/Xime)，当前上游基线为
-`30bded554629d6ee54035439fc99af1f5146a95d`（3.5.0-alpha.1）。
-Rime 资源子模块为 `ee57fa7832ee1f3459eca8bc17d36aa246e16340`。
+`b4e9eea5457131a1a1e3f9e8738e4da7d7705c85`（3.6.0）。
+内置方案由 Gradle 在构建时获取 `rime-wubi` 2.2.3，白霜资源仍独立维护，首次使用无需联网。
 
 ## 本地功能
 
@@ -17,11 +17,11 @@ Rime 资源子模块为 `ee57fa7832ee1f3459eca8bc17d36aa246e16340`。
 可选词库见 [组件说明](../app/optional/rime-frost-cells/README.md)。
 独立词库服务源码维护于 [Xime-Dictionaries](https://github.com/Chengeeker/Xime-Dictionaries)。
 
-## 当前验证边界
+## 历史验证记录
 
 2026-11-04 的 `:app:compileReleaseKotlin` 与 `:app:assembleRelease` 成功。
 APK 静态检查确认仅含 arm64-v8a、`testOnly=false`、正式签名有效且通过 16 KiB ZIP 对齐。
-本轮未运行完整单元测试和设备测试；首次安装、升级保留、真实 Bitwarden 账户、
+以上记录仅适用于当时版本。首次安装、升级保留、真实 Bitwarden 账户、
 Android 输入/Autofill、横屏/平板以及触控动效仍需设备验收。
 UI 对照状态见 [Review 映射记录](REVIEW_UI_REUSE.md)。
 

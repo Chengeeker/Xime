@@ -9,14 +9,17 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -24,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -67,20 +71,24 @@ fun VoiceKeyboardLayout(
     val accentColor = KeyboardThemes.getAccentColor(themeId, isDarkTheme)
     val inactiveColor = if (isDarkTheme) Color.Gray.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.9f)
     val activeColor = accentColor
-    
+    val contentScroll = rememberScrollState()
+    // 识别文字变长时自动滚到底部，优先展示最新内容；内容不超高时保持垂直居中
+    LaunchedEffect(contentScroll.maxValue) {
+        if (contentScroll.maxValue > 0) contentScroll.scrollTo(contentScroll.maxValue)
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // 插件名与状态固定头部，不随识别结果滚动，避免被顶出/裁切（issue #1405）
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
                 .padding(top = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            // 垂直居中：矮屏/大字缩放导致空间不足时内容对称分布，避免贴顶溢出被下方按钮行盖住（"文字只显示上半部分"）
-            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (pluginName.isNotEmpty()) {
                 Text(
@@ -93,35 +101,52 @@ fun VoiceKeyboardLayout(
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
-            
-            val statusText = when (recognitionState) {
-                RecognitionState.IDLE -> tr(R.string.s_zhangankonggekaishishuohua)
-                RecognitionState.LISTENING -> tr(R.string.s_zhengzailingting)
-                RecognitionState.PROCESSING -> tr(R.string.s_zhengzaishibie)
-                RecognitionState.ERROR -> tr(R.string.s_shibiechucuo)
-            }
-            
-            Text(
-                text = statusText,
-                color = keyTextColor.copy(alpha = 0.8f),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center
-            )
-            
-            if (recognizedText.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                
+
+            // 已有识别结果时不再展示聆听/识别提示，把高度留给结果；错误仍保留
+            if (recognizedText.isEmpty() || recognitionState == RecognitionState.ERROR) {
+                val statusText = when (recognitionState) {
+                    RecognitionState.IDLE -> tr(R.string.s_zhangankonggekaishishuohua)
+                    RecognitionState.LISTENING -> tr(R.string.s_zhengzailingting)
+                    RecognitionState.PROCESSING -> tr(R.string.s_zhengzaishibie)
+                    RecognitionState.ERROR -> tr(R.string.s_shibiechucuo)
+                }
+
                 Text(
-                    text = recognizedText,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 24.dp)
+                    text = statusText,
+                    color = keyTextColor.copy(alpha = 0.8f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
                 )
+            }
+        }
+
+        // 仅识别结果区域滚动并自动滚底
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(top = 8.dp)
+        ) {
+            val contentMinHeight = maxHeight
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(contentScroll)
+                    .heightIn(min = contentMinHeight),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                if (recognizedText.isNotEmpty()) {
+                    Text(
+                        text = recognizedText,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
+                }
             }
         }
         

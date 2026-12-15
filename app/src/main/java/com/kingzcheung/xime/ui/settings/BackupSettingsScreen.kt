@@ -370,7 +370,7 @@ fun BackupSettingsContent(
                             Text(
                                 text = tr(R.string.s_weianzhuangbeifenchajian_yundu_93b89),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = settingsSecondaryColor()
                             )
                             Button(
                                 onClick = hapticAction(onNavigateToMarket),
@@ -613,7 +613,13 @@ fun BackupSettingsContent(
     if(showBackupOptions)AlertDialog(onDismissRequest={showBackupOptions=false;backupPassword=""},title={Text("备份到云端")},
         text={Column(Modifier.verticalScroll(rememberScrollState())) {
             Row(verticalAlignment=Alignment.CenterVertically){androidx.compose.material3.Checkbox(checked=includeCredentials,onCheckedChange={includeCredentials=it});Text("包含插件凭据的全量备份")}
-            Text(if(includeCredentials)"全量备份包含插件密码和 Token。使用独立备份密码加密，换机恢复需要相同密码，无法找回。方案、词库和普通设置仍为 ZIP 内普通文件。"else"安全备份包含方案、词库与设置，不包含插件账号密码。")
+            Text(
+                if (includeCredentials) {
+                    "全量备份会包含剪贴板、已配对设备等数据库记录。只有插件密码和 Token 使用独立备份密码加密，其他内容均以普通文件存入 ZIP。换机恢复需要相同密码，遗失后无法找回。"
+                } else {
+                    "安全备份包含方案、词库与设置，不包含插件凭据、剪贴板及设备配对数据库。"
+                },
+            )
             if(includeCredentials)androidx.compose.material3.OutlinedTextField(value=backupPassword,onValueChange={backupPassword=it},label={Text("独立备份密码（至少 8 个字符）")},visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),singleLine=true)
         }},confirmButton={TextButton(onClick=hapticAction{
             focus.clearFocus()
@@ -798,7 +804,7 @@ private fun FeatureCardHeader(
         Text(
             text = infoText,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = settingsSecondaryColor()
         )
     }
 }
@@ -858,7 +864,7 @@ private fun ServiceGuideRow(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = settingsSecondaryColor()
             )
         }
         Text(
@@ -922,7 +928,7 @@ private fun WordCardActions(
                 Text(
                     text = tr(R.string.s_yunduanshebeikuaizhao_tai, snapshotList.size),
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = settingsSecondaryColor(),
                     modifier = Modifier.weight(1f)
                 )
                 Icon(
@@ -979,7 +985,7 @@ private fun BackupCardActions(
                 Text(
                     text = tr(R.string.s_xianpeizhibeifenfuwucainengyun_ff570),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = settingsSecondaryColor(),
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = hapticAction(onConfigure), enabled = !blocking) { Text("去配置") }
@@ -1042,7 +1048,7 @@ private fun BackupCardActions(
                 Text(
                     text = tr(R.string.s_meiladaobeifenliebiao_jianchaw_d63c8),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = settingsSecondaryColor(),
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
@@ -1056,7 +1062,7 @@ private fun BackupCardActions(
                 Text(
                     text = tr(R.string.s_haimeiyoubeifen_dian_lijibeife_c3bae),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = settingsSecondaryColor()
                 )
             }
             remoteList.forEach { entry ->
@@ -1205,7 +1211,7 @@ private fun CurrentBackupServiceItem(
                     tr(R.string.s_haimeiyouchenggongguo)
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = settingsSecondaryColor()
             )
             if (protocols.isNotEmpty()) {
                 Text(

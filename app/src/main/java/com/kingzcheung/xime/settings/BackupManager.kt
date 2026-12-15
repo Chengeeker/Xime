@@ -7,6 +7,8 @@ import com.kingzcheung.xime.i18n.tr
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.kingzcheung.xime.data.InstalledItemStore
+import com.kingzcheung.xime.data.db.XimeDatabase
 import com.kingzcheung.xime.plugin.core.api.BackupPlugin
 import com.kingzcheung.xime.scheme.SchemeStore
 import com.kingzcheung.xime.plugin.core.api.RemoteBackupEntry
@@ -14,6 +16,7 @@ import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * 云备份引擎：备份包的生成与恢复在宿主，传输协议由 [BackupPlugin] 的 JS 实现承载。
@@ -41,6 +44,11 @@ object BackupManager {
 
     /** 备份包内元数据条目前缀（保留字，rime 目录不应有同名顶层文件）。 */
     const val META_PREFIX = "_xime_backup/"
+
+    /** 元数据里的数据库条目前缀；恢复时先落 staging，再关库换文件。 */
+    private const val DB_ENTRY_PREFIX = "database/"
+    private const val DB_STAGING_DIR = ".restore-db"
+    private val DB_ENTRY_NAMES = setOf("xime.db", "xime.db-wal", "xime.db-shm")
 
     /** 设置项 SharedPreferences 文件名（SettingsPreferences.PREFS_NAME，此处避免依赖私有常量）。 */
     private const val PREFS_NAME_SETTINGS = "kime_settings"
@@ -202,7 +210,8 @@ object BackupManager {
             val prefs=context.getSharedPreferences(name,0)
             synchronized(prefs){check(prefsToJson(prefs)==previous.getValue(name)){"设置已改变，请重新恢复"}
             try{restorePrefsJson(prefs,data)}finally{applied[name]=prefsToJson(prefs)}}
-        },archive.inputStream(),::prepare,checkCancelled={job.ensureActive()})
+        },archive.inputStream(),::prepare,checkCancelled={job.ensureActive()},
+            replaceDatabase = { staged -> XimeDatabase.replaceFromStaged(context, staged) })
         if(outcome.isFailure) {
             val failure=outcome.exceptionOrNull()!!
             try {for((name,expected) in applied){val prefs=context.getSharedPreferences(name,0)
@@ -253,6 +262,8 @@ object BackupManager {
         // 再从 prefs 镜像进 default.yaml。default.yaml 本身不进包（派生基座），
         // 避免恢复时把旧版本基座一起盖回来。
         try {
+            // 数据库已整体换过：安装元数据缓存作废，按恢复后的表重建。
+            InstalledItemStore.invalidate()
             SchemaManager.migrateDefaultCustomSchemaList(context, force = true)
             // 备份可能来自旧版本（没有 active_package_id）或另一台设备（活动包 id
             // 对应的包不存在）：丢弃缓存，按恢复后的实际文件重新推断一次。
@@ -312,7 +323,8 @@ object BackupManager {
     private fun restoreArchiveOutcome(
         filesDir:File,prefsRestorer:(String,ByteArray)->Unit,rawInput:java.io.InputStream,
         preparePrefs:(String,ByteArray)->List<Pair<String,ByteArray>> = {name,data->listOf(name to data)},
-        checkCancelled:()->Unit = {}
+        checkCancelled:()->Unit = {},
+        replaceDatabase: ((File) -> Unit)? = null,
     ):Result<RestoreOutcome> = synchronized(restoreLock) {
         val stage=File(filesDir.parentFile,".xime-restore-${java.util.UUID.randomUUID()}")
         val staged=File(stage,"new");val rollback=File(stage,"old");staged.mkdirs();rollback.mkdirs()
@@ -338,7 +350,10 @@ object BackupManager {
             require(prepared.map{it.first}.distinct().size==prepared.size){"备份包含重复配置"}
             for((_,bytes) in prepared)validatePrefsJson(bytes)
             checkCancelled()
-            val files=staged.walkTopDown().filter{it.isFile}.toList()
+            // 数据库只使用本次解压目录，避免混入上次中断残留的 WAL。
+            val dbStage = File(staged, DB_STAGING_DIR)
+            val files = staged.walkTopDown().onEnter { replaceDatabase == null || it != dbStage }
+                .filter { it.isFile }.toList()
             val originals=files.associate{it.relativeTo(staged).invariantSeparatorsPath to hash(File(filesDir,it.relativeTo(staged).path))}
             for(file in files){
                 checkCancelled()
@@ -351,6 +366,7 @@ object BackupManager {
             }
             prepared.forEach{(name,data)->checkCancelled();prefsRestorer(name,data)}
             checkCancelled()
+            if (dbStage.isDirectory) replaceDatabase?.invoke(dbStage)
             Result.success(extracted)
         }catch(failure:Exception){
             try{for((target,old) in written.asReversed()){
@@ -390,6 +406,13 @@ object BackupManager {
                     require(seen.add(name.replace('\\','/')) && seen.size<=100000){"备份条目重复或过多"}
                     if (name.startsWith(META_PREFIX)) {
                         val rel = name.removePrefix(META_PREFIX)
+                        if (rel.startsWith(DB_ENTRY_PREFIX) && rel.removePrefix(DB_ENTRY_PREFIX) in DB_ENTRY_NAMES) {
+                            val staged = File(filesDir, DB_STAGING_DIR).apply { mkdirs() }
+                            File(staged, rel.removePrefix(DB_ENTRY_PREFIX)).outputStream().use { copyEntry(it) }
+                            entryCount++
+                            zis.closeEntry()
+                            continue
+                        }
                         val data = java.io.ByteArrayOutputStream().also{copyEntry(it,32L*1024*1024)}.toByteArray()
                         when {
                             rel == "portable-plugin-configs-v1.bin" -> {portable=true;prefsRestorer("portable_plugin_configs",data)}
@@ -465,6 +488,11 @@ object BackupManager {
                 }
             }
             require(mode==null || (mode=="full")==portable && !legacyConfigs){"备份模式与凭据条目不一致"}
+            val database = File(filesDir, DB_STAGING_DIR)
+            if (database.isDirectory) {
+                require(mode != "safe") { "安全备份不应包含数据库" }
+                require(File(database, "xime.db").length() > 0L) { "备份缺少主数据库" }
+            }
             if (entryCount == 0) return Result.failure(Exception("备份包为空"))
             if (skippedUserDbEntries > 0) {
                 Log.i(TAG, "Restore: 跳过包内 leveldb 用户词典 $skippedUserDbEntries 个条目（词库走快照合并）")
@@ -558,6 +586,32 @@ object BackupManager {
                 "f"->value is Number && value.toDouble().isFinite();"s"->value is String
                 "ss"->value is org.json.JSONArray && (0 until value.length()).all{value.get(it) is String};else->false
             }){"备份设置类型无效"}
+        }
+    }
+
+    /** 仅在用户选择全量时导出含剪贴板和配对记录的数据库。 */
+    internal fun writeDatabaseBackup(context: Context, zip: ZipOutputStream) {
+        val dbFile = context.getDatabasePath("xime.db")
+        if (!dbFile.isFile) return
+        android.database.sqlite.SQLiteDatabase.openDatabase(
+            dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+            { error("数据库损坏，已停止备份") },
+        ).use { db ->
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use {
+                check(it.moveToFirst() && it.getInt(0) == 0) { "数据库繁忙，请稍后重试" }
+            }
+            db.beginTransactionNonExclusive()
+            try {
+                // 检查点与写锁之间仍可能有新提交，非空 WAL 必须一起导出。
+                for (file in listOf(dbFile, File(dbFile.path + "-wal"))) {
+                    if (file != dbFile && file.length() == 0L) continue
+                    zip.putNextEntry(ZipEntry(META_PREFIX + DB_ENTRY_PREFIX + file.name))
+                    file.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            } finally {
+                db.endTransaction()
+            }
         }
     }
 

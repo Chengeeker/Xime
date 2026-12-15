@@ -10,6 +10,7 @@ import com.kingzcheung.xime.correction.KeyTapLogger
 import com.kingzcheung.xime.keyboard.OverlayRoute
 import com.kingzcheung.xime.rime.RimeCandidate
 import com.kingzcheung.xime.rime.resolveRimeCandidateIndex
+import com.kingzcheung.xime.rime.t9CommitText
 import com.kingzcheung.xime.settings.SettingsPreferences
 import com.kingzcheung.xime.ui.keyboard.KeyboardLayoutState
 import com.kingzcheung.xime.ui.keyboard.isT9Schema
@@ -43,10 +44,12 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         afterUpdate: (suspend () -> Unit)? = null,
     ) {
         val transformed = service.candidateTransform.transformFor(result)
-        // 会话日志：记录本键处理后的组合快照（输入串/候选/上屏增量），供离线重建纠错标签
+        // 会话日志：记录本键处理后的组合快照（编码/上屏长度/候选纠错标记），供离线重建纠错标签
         KeyTapLogger.recordComposition(
-            result.inputText, result.preeditText, result.committedText, result.isAsciiMode,
-            result.candidates.map { it.text to it.comment }
+            result.inputText,
+            result.committedText.length,
+            result.isAsciiMode,
+            result.candidates.map { it.comment == CORRECTION_COMMENT },
         )
 
         // 邻键误触纠错：把按键几何先验与当前组合编码对齐后送入 librime 插件
@@ -260,6 +263,16 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         val job = service.serviceScope.launch(service.keyProcessingDispatcher, start = CoroutineStart.LAZY) {
             val state = service.uiState.value
             val candState = service.candidateState.value
+            if (key.startsWith("commit_literal_digit:")) {
+                val digit = key.substringAfter(':')
+                if (digit.length != 1 || digit[0] !in '0'..'9') return@launch
+                service.predictionManager.invalidatePendingPredictions()
+                clearInputStateForKeys(clearCalculator = false)
+                service.calculatorEngine.handleDigit(digit)
+                withContext(Dispatchers.Main) { service.commitTextSilently(digit) }
+                updateCalculatorCandidates()
+                return@launch
+            }
             var needsUIUpdate = false
             var pendingResult: com.kingzcheung.xime.rime.RimeProcessResult? = null
             var committedText: String? = null
@@ -786,9 +799,12 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
     private suspend fun commitComposingInput(candState: CandidateState, schemaId: String) {
         val isT9 = isT9Schema(schemaId)
         val input = if (isT9 && candState.preeditText.isNotEmpty()) {
-            // preedit 是展示形态：rime 用空格渲染音节边界（"kong kong"）、分词键为 '。
-            // 回车上屏的是原始编码，须去掉分隔符（→"kongkong"），空格分隔符不属于用户输入。
-            candState.preeditText.replace(" ", "").replace("'", "")
+            // 展示用 preedit 会被方案提示/声调污染，不能直接提交。提交文本来自
+            // partial 累积 + Rime composition 的纯编码（script text）。
+            t9CommitText(
+                service.t9PartialSegments.map { it.text },
+                service.rimeEngine.getCompositionCommitCode(),
+            )
         } else {
             service.rimeEngine.getInput()
         }
@@ -1316,9 +1332,11 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
      * 显式清 preeditText（与提交路径"残留根治"一致），不依赖 updateUI 自愈；
      * 输入框模式清 composing 区；T9 方案重置左侧候选区（其他键盘无左栏，跳过）。
      */
-    private suspend fun clearInputStateForKeys() {
-        service.calculatorEngine.clear()
-        updateCalculatorCandidates()
+    private suspend fun clearInputStateForKeys(clearCalculator: Boolean = true) {
+        if (clearCalculator) {
+            service.calculatorEngine.clear()
+            updateCalculatorCandidates()
+        }
         service.t9PartialSegments.clear()
         service.rimeEngine.clearComposition()
         service.candidateState.value = service.candidateState.value.copy(
@@ -1427,6 +1445,25 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         } else {
             postRimeJob {
                 selectCandidateAsync(index)
+            }
+        }
+    }
+
+    /**
+     * 候选序号动作：选第 [index] 个候选（0 起），该序号不存在时退化为空格键语义。
+     *
+     * 判定与选择都在按键任务内按 keyJobs 顺序执行——前面按键（如刚敲的字母）的候选
+     * 若还没回填，直接在主线程判定会误判成「没有候选」而退化成空格。
+     */
+    internal fun selectCandidateOrSpace(index: Int) {
+        postRimeJob {
+            val state = service.candidateState.value
+            val hasComposing = state.isComposing || state.inputText.isNotEmpty()
+            if (candidateIndexForSelection(index, hasComposing, state.candidates.size) != null) {
+                selectCandidateAsync(index)
+            } else {
+                // 候选不足：等同按空格键（组合态提交首候选 / 空闲态上屏空格）
+                handleKeyPress("space", false)
             }
         }
     }
@@ -1586,3 +1623,10 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
     }
 
 }
+
+/**
+ * 候选序号动作解算：序号 [index]（0 起）落在 [candidateCount] 内且处于组合态时返回该索引，
+ * 否则返回 null —— 调用方据此退化为空格键语义。
+ */
+internal fun candidateIndexForSelection(index: Int, isComposing: Boolean, candidateCount: Int): Int? =
+    index.takeIf { isComposing && it in 0 until candidateCount }

@@ -1,6 +1,7 @@
 package com.kingzcheung.xime.scheme
 
 import android.content.Context
+import com.kingzcheung.xime.settings.SettingsPreferences
 import java.io.File
 
 /**
@@ -18,11 +19,29 @@ object SchemeFiles {
     const val MARKET_DIR = "market"
     /** 内置方案包的 id，不落盘，内容来自 assets/rime。 */
     const val BUILTIN_PACKAGE_ID = "builtin"
+    /** 内置手写方案的 id：虚拟方案，没有 .schema.yaml，也不经过 rime 引擎。 */
+    const val HANDWRITING_ID = "handwriting"
 
     private const val INSTALL_HOLD_DIR = "install-hold"
     private const val OVERLAY_DIR = "scheme-overlay"
 
     fun rimeDir(context: Context): File = File(context.filesDir, RIME_DIR)
+
+    /** 虚拟方案（方案包不提供、由 app 按模型就位情况合成）。 */
+    fun isVirtualSchema(schemaId: String): Boolean = schemaId == HANDWRITING_ID
+
+    /**
+     * 当前可用的虚拟方案：手写模型就位即存在，与活动方案包无关。
+     *
+     * 手写输入不走 rime 引擎，键盘布局由 app 内置的 `keyboard.handwriting` 段决定，
+     * 所以任何方案包下都能用；是否显示由启用状态决定。
+     */
+    fun availableVirtualSchemas(context: Context): List<String> =
+        if (com.kingzcheung.xime.handwriting.HandwritingEngine.hasModel(context)) {
+            listOf(HANDWRITING_ID)
+        } else {
+            emptyList()
+        }
 
     fun marketDir(context: Context): File = File(context.filesDir, MARKET_DIR)
 
@@ -44,7 +63,8 @@ object SchemeFiles {
 
     /**
      * 跨包保留的用户数据白名单：
-     * `xime.custom.yaml`、`themes/`、`fonts/`、`custom_phrase*.txt`。
+     * `xime.custom.yaml`、`themes/`、`fonts/`、`custom_phrase*.txt`，
+     * 以及导入词库生成的 `xime_import_*.dict.yaml`（记录存在 SQLite 里，文件必须跟着保留）。
      *
      * 其余一切（`*.userdb/`、`sync/`、`*.custom.yaml`、`default.custom.yaml`）随包丢弃。
      */
@@ -54,6 +74,7 @@ object SchemeFiles {
         if (path == "themes" || path.startsWith("themes/")) return true
         if (path == "fonts" || path.startsWith("fonts/")) return true
         val base = path.substringAfterLast('/')
+        if (path == base && base.startsWith("xime_import_") && base.endsWith(".dict.yaml")) return true
         return path == base && base.startsWith("custom_phrase") && base.endsWith(".txt")
     }
 

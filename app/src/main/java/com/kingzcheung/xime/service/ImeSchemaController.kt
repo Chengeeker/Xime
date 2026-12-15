@@ -135,6 +135,8 @@ internal class ImeSchemaController(private val service: XimeInputMethodService) 
         val ic = service.currentInputConnection ?: return
         when (action) {
             "select_all" -> ic.performContextMenuAction(android.R.id.selectAll)
+            "undo" -> service.performEditorMenuAction(android.R.id.undo)
+            "redo" -> service.performEditorMenuAction(android.R.id.redo)
             "copy" -> ic.performContextMenuAction(android.R.id.copy)
             "cut" -> ic.performContextMenuAction(android.R.id.cut)
             "paste" -> ic.performContextMenuAction(android.R.id.paste)
@@ -289,7 +291,7 @@ internal class ImeSchemaController(private val service: XimeInputMethodService) 
                     ascii, schemaId
                 )
             )
-            Toast.makeText(service, tr(R.string.s_yiqiehuanshurufangan), Toast.LENGTH_SHORT).show()
+            // 切换成功不弹 Toast：键盘/候选栏已经能看出当前方案，避免打断输入
         } catch (e: Exception) {
             FileLogger.e(XimeInputMethodService.TAG, "Failed to switch schema", e)
         }

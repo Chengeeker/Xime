@@ -29,6 +29,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
@@ -390,7 +392,7 @@ private fun UiNodeEditor(
                         Text(
                             text = it,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = settingsSecondaryColor()
                         )
                     }
                 }
@@ -409,45 +411,60 @@ private fun UiNodeEditor(
         }
 
         UiNodeType.SELECT -> {
-            ExposedDropdownMenuBox(
-                expanded = expanded,
-                onExpandedChange = { expanded = it }
-            ) {
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text(field.label ?: "") },
-                    trailingIcon = {
-                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
-                    },
-                    supportingText = if (options.isEmpty() && field.options.isEmpty())
-                        { { Text(tr(R.string.s_zanwukeyongxuanxiang)) } }
-                    else
-                        field.helpText?.let { { Text(it) } },
-                    modifier = (Modifier
-                        .fillMaxWidth()
-                        .menuAnchor()).hapticTapFeedback(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                    )
-                )
-                ExposedDropdownMenu(
+            // 帮助文本放在锚点外：supportingText 会被计入文本域测量边界，
+            // 下拉菜单会锚定到说明文字底部而不是选项框下沿（issue #1406）
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ExposedDropdownMenuBox(
                     expanded = expanded,
-                    onDismissRequest = { expanded = false }
+                    onExpandedChange = { expanded = it }
                 ) {
-                    options.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option) },
-                            onClick = hapticAction(DropdownMenuItem@ {
-                                value = option
-                                persist()
-                                expanded = false
-                            })
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(field.label ?: "") },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .hapticTapFeedback(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
                         )
+                    )
+                    ExposedDropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false }
+                    ) {
+                        options.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option) },
+                                onClick = {
+                                    value = option
+                                    persist()
+                                    expanded = false
+                                }
+                            )
+                        }
                     }
+                }
+                if (options.isEmpty() && field.options.isEmpty()) {
+                    Text(
+                        text = tr(R.string.s_zanwukeyongxuanxiang),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = settingsSecondaryColor()
+                    )
+                }
+                field.helpText?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = settingsSecondaryColor()
+                    )
                 }
             }
         }
@@ -464,14 +481,14 @@ private fun UiNodeEditor(
                     Text(
                         text = it,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = settingsSecondaryColor()
                     )
                 }
                 if (options.isEmpty()) {
                     Text(
                         text = tr(R.string.s_zanwukeyongxuanxiang),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = settingsSecondaryColor()
                     )
                 } else {
                     FlowRow(
