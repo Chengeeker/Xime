@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   build:
+    if: github.repository != 'Chengeeker/Xime'
     runs-on: ubuntu-latest
 
     steps:
@@ -140,6 +141,7 @@ jobs:
   # xipm CLI 多平台构建：与 APK 构建并行，产物先存 artifact，
   # 再由 publish-xipm 在 Release 创建后追加（避免两 job 同时建 Release 的竞态）
   build-xipm:
+    if: github.repository != 'Chengeeker/Xime'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

@@ -38,6 +38,7 @@ permissions:
 
 jobs:
   sync:
+    if: github.repository != 'Chengeeker/Xime'
     runs-on: ubuntu-latest
 
     steps:

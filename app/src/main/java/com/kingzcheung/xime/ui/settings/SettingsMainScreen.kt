@@ -35,6 +35,8 @@ import androidx.compose.material.icons.twotone.Devices
 import androidx.compose.material.icons.twotone.Extension
 import androidx.compose.material.icons.twotone.GraphicEq
 import androidx.compose.material.icons.twotone.Info
+import androidx.compose.material.icons.twotone.PrivacyTip
+import androidx.compose.material.icons.twotone.SystemUpdate
 import androidx.compose.material.icons.twotone.Keyboard
 import androidx.compose.material.icons.twotone.KeyboardAlt
 import androidx.compose.material.icons.twotone.Palette
@@ -103,6 +105,7 @@ fun SettingsMainContent(
     onNavigateToBackup: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appInfo = dev.chengeeker.appinfo.rememberAppInfo()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     // 扩展商店可更新计数：进主页恢复缓存并按节流后台刷新（失败静默），展示在入口角标
@@ -477,13 +480,21 @@ fun SettingsMainContent(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
-                    SettingsItem(
-                        icon = Icons.TwoTone.Info,
-                        title = tr(R.string.s_guanyuxima),
-                        subtitle = tr(R.string.s_banbenxinxi_kaifazhe_lianxifangshi),
-                        onClick = onNavigateToAbout,
-                        showArrow = true
-                    )
+                    listOf(
+                        Triple(Icons.TwoTone.SystemUpdate, "检查更新", appInfo.check),
+                        Triple(Icons.TwoTone.Info, "关于应用", onNavigateToAbout),
+                        Triple(Icons.TwoTone.Description, "开放源代码许可", appInfo.licenses),
+                        Triple(Icons.TwoTone.PrivacyTip, "隐私政策", appInfo.privacy)
+                    ).forEachIndexed { index, (icon, title, action) ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 56.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                        SettingsItem(icon, title, subtitle = "", onClick = action, showArrow = true)
+                    }
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 56.dp),
                         thickness = 0.5.dp,

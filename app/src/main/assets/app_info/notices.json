@@ -1,0 +1,172 @@
+[
+  {
+    "name": "曦码输入法",
+    "license": "GPL-3.0",
+    "path": "app_info/project.txt"
+  },
+  {
+    "name": "AndroidX · Jetpack Compose · Material 3",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "Kotlin · kotlinx.coroutines",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "Material Components",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "ZXing",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "Coil",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "OkHttp · Okio",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "Xime 品牌声明",
+    "license": "品牌资源单独授权",
+    "path": "app_info/trademarks.txt"
+  },
+  {
+    "name": "原项目第三方声明",
+    "license": "NOTICE",
+    "path": "NOTICE.txt"
+  },
+  {
+    "name": "Rime Frost",
+    "license": "GPL-3.0",
+    "path": "rime-frost/LICENSE"
+  },
+  {
+    "name": "librime",
+    "license": "BSD-3-Clause",
+    "path": "app_info/rime.txt"
+  },
+  {
+    "name": "ONNX Runtime（原项目声明）",
+    "license": "MIT",
+    "path": "app_info/onnx.txt"
+  },
+  {
+    "name": "Zstandard",
+    "license": "BSD",
+    "path": "app_info/zstd.txt"
+  },
+  {
+    "name": "zstd-jni",
+    "license": "BSD-2-Clause",
+    "path": "app_info/zstdjni.txt"
+  },
+  {
+    "name": "Sora Editor",
+    "license": "LGPL-2.1",
+    "path": "app_info/sora.txt"
+  },
+  {
+    "name": "Argon2Kt",
+    "license": "MIT",
+    "path": "app_info/argon.txt"
+  },
+  {
+    "name": "Boost",
+    "license": "BSL-1.0",
+    "path": "app_info/boost.txt"
+  },
+  {
+    "name": "Apache Commons Compress",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "Ktor · kotlinx.serialization",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "Kaml",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "exp4j",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "OpenCC",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "MNN",
+    "license": "Apache-2.0",
+    "path": "app_info/MNN.txt"
+  },
+  {
+    "name": "snappy",
+    "license": "BSD-3-Clause",
+    "path": "app_info/snappy.txt"
+  },
+  {
+    "name": "librime-lua",
+    "license": "BSD-3-Clause",
+    "path": "app_info/librime-lua.txt"
+  },
+  {
+    "name": "librime-octagram",
+    "license": "GPL-3.0",
+    "path": "app_info/librime-octagram.txt"
+  },
+  {
+    "name": "librime-predict",
+    "license": "BSD-3-Clause",
+    "path": "app_info/librime-predict.txt"
+  },
+  {
+    "name": "libximep2p",
+    "license": "GPL-3.0",
+    "path": "app_info/libximep2p.txt"
+  },
+  {
+    "name": "leveldb",
+    "license": "BSD-3-Clause",
+    "path": "app_info/leveldb.txt"
+  },
+  {
+    "name": "yaml-cpp",
+    "license": "MIT",
+    "path": "app_info/yaml-cpp.txt"
+  },
+  {
+    "name": "quickjs-kt",
+    "license": "Apache-2.0",
+    "path": "app_info/quickjs-kt.txt"
+  },
+  {
+    "name": "quickjs",
+    "license": "MIT",
+    "path": "app_info/quickjs.txt"
+  },
+  {
+    "name": "libmarisa",
+    "license": "BSD-2-Clause / LGPL-2.1-or-later",
+    "path": "app_info/marisa.txt"
+  },
+  {
+    "name": "Lua 5.4",
+    "license": "MIT",
+    "path": "app_info/lua.txt"
+  }
+]

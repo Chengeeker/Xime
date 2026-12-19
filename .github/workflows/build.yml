@@ -1,25 +1,26 @@
-name: Build and Test APK
+name: Private device build
 
 on:
-  push:
-    branches:
-      - main
-      - dev*
-  pull_request:
   workflow_dispatch:
+    inputs:
+      recipient:
+        description: Public X.509 recipient certificate (base64 DER)
+        required: true
+        type: string
 
 permissions:
   contents: read
-  checks: write
 
 jobs:
   build-and-test:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.recipient != ''
     runs-on: ubuntu-latest
     
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           submodules: recursive
           fetch-depth: 0
         
@@ -99,41 +100,35 @@ jobs:
 
       - name: Run Unit Tests
         run: ./gradlew :app:testDebugUnitTest :plugin-core:testDebugUnitTest :lexicon-core:test --no-daemon
-        
-      - name: Generate Test Report
-        if: always()
-        uses: mikepenz/action-junit-report@v6
-        with:
-          report_paths: '**/build/test-results/test*/*.xml'
-          fail_on_failure: true
-          
-      - name: Upload Test Results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: unit-test-results
-          path: |
-            app/build/test-results/testDebugUnitTest/
-            plugin-core/build/test-results/testDebugUnitTest/
-            lexicon-core/build/test-results/test/
-          retention-days: 7
-          
+
       - name: Build P2P native libs
         # .gitignore 忽略 jniLibs，正式包必须由源码现场编译；
         # 否则 P2pNative.loaded=false，设备互联整页是空的。
         run: ABI=arm64-v8a bash scripts/build-p2p-android.sh
 
-      - name: Build Debug APKs
-        run: ./gradlew assembleDebug --no-daemon
-
       - name: Build Plugin XIPKs
         run: bash scripts/build-plugins.sh
 
-      - name: Upload Debug APKs
+      # The personal fork does not publish branded install packages.
+      - name: Package the personal build for its recipient
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$RECIPIENT" | base64 -d | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          ./gradlew :app:assembleRelease --no-daemon
+          files=(app/build/outputs/apk/release/*arm64-v8a*.apk)
+          test "${#files[@]}" -eq 1
+          test -s "${files[0]}"
+          sha256sum "${files[0]}"
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "${files[0]}" \
+            -out "$RUNNER_TEMP/app.cms" -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep
+          test -s "$RUNNER_TEMP/app.cms"
+
+      - name: Upload the encrypted personal build
         uses: actions/upload-artifact@v7
         with:
-          name: debug-apks
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            build/plugin-release/*.xipk
-          retention-days: 7
+          name: private-arm64
+          path: ${{ runner.temp }}/app.cms
+          if-no-files-found: error
+          retention-days: 1

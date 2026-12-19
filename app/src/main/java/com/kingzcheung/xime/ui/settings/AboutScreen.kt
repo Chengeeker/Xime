@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -67,12 +66,6 @@ import com.kingzcheung.xime.BuildConfig
 import com.kingzcheung.xime.settings.SettingsPreferences
 import com.kingzcheung.xime.util.FileLogger
 
-data class LicenseItem(
-    val name: String,
-    val license: String,
-    val url: String
-)
-
 object AppInfo {
     val versionName: String = BuildConfig.VERSION_NAME
     val versionCode: Int = BuildConfig.VERSION_CODE
@@ -80,59 +73,6 @@ object AppInfo {
     
     val androidVersion: String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
     val deviceModel: String = "${Build.MANUFACTURER} ${Build.MODEL}"
-    
-    val dependencies = listOf(
-        LicenseItem(
-            name = tr(R.string.s_xima),
-            license = "GPL-3.0",
-            url = "https://github.com/Chengeeker/Xime"
-        ),
-        LicenseItem(
-            name = "librime",
-            license = "BSD-3-Clause",
-            url = "https://github.com/rime/librime"
-        ),
-        LicenseItem(
-            name = "AndroidX Core",
-            license = "Apache-2.0",
-            url = "https://developer.android.com/jetpack/androidx"
-        ),
-        LicenseItem(
-            name = "Jetpack Compose",
-            license = "Apache-2.0",
-            url = "https://developer.android.com/jetpack/compose"
-        ),
-        LicenseItem(
-            name = "Material Design Icons",
-            license = "Apache-2.0",
-            url = "https://fonts.google.com/icons"
-        ),
-        LicenseItem(
-            name = "Kotlin",
-            license = "Apache-2.0",
-            url = "https://kotlinlang.org"
-        ),
-        LicenseItem(
-            name = "Navigation Compose",
-            license = "Apache-2.0",
-            url = "https://developer.android.com/jetpack/compose/navigation"
-        ),
-        LicenseItem(
-            name = "Lifecycle",
-            license = "Apache-2.0",
-            url = "https://developer.android.com/jetpack/androidx/releases/lifecycle"
-        ),
-        LicenseItem(
-            name = "Boost",
-            license = "BSL-1.0",
-            url = "https://www.boost.org"
-        ),
-        LicenseItem(
-            name = "OpenCC (Open Chinese Convert)",
-            license = "Apache-2.0",
-            url = "https://github.com/BYVoid/OpenCC"
-        )
-    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -258,8 +198,20 @@ fun AboutContent(
                 SettingsSection(title = "项目", content = {
                     SettingsItem(
                         icon = Icons.TwoTone.PersonOutline,
-                        title = "作者",
-                        subtitle = "Chengeeker · github.com/Chengeeker/Xime",
+                        title = "原作者",
+                        subtitle = "Kingz Cheung · Xime",
+                        onClick = { uriHandler.openUri("https://github.com/ximeiorg/Xime") },
+                        showArrow = true
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 56.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)
+                    )
+                    SettingsItem(
+                        icon = Icons.TwoTone.PersonOutline,
+                        title = "自用修改版",
+                        subtitle = "Chengeeker",
                         onClick = { uriHandler.openUri("https://github.com/Chengeeker/Xime") },
                         showArrow = true
                     )
@@ -282,8 +234,8 @@ fun AboutContent(
                 SettingsSection(title = "更多", content = {
                     SettingsItem(
                         icon = Icons.TwoTone.PrivacyTip,
-                        title = "隐私策略",
-                        subtitle = "了解数据处理与隐私说明",
+                        title = "隐私政策",
+                        subtitle = "",
                         onClick = onNavigateToPrivacy,
                         showArrow = true
                     )
@@ -294,8 +246,8 @@ fun AboutContent(
                     )
                     SettingsItem(
                         icon = Icons.TwoTone.Description,
-                        title = "开源许可证",
-                        subtitle = "查看应用及第三方组件许可",
+                        title = "开放源代码许可",
+                        subtitle = "",
                         onClick = onNavigateToLicenses,
                         showArrow = true
                     )
@@ -434,236 +386,12 @@ private fun InfoRow(label: String, value: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PrivacyPolicyContent(
-    onBack: () -> Unit
-) {
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.settingsCardColor(),
-        topBar = {
-            TopAppBar(
-                title = { Text(tr(R.string.s_yinsicelve)) },
-                navigationIcon = {
-                    IconButton(onClick = hapticAction(onBack)) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr(R.string.s_fanhui)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.settingsCardColor(),
-                    titleContentColor = MaterialTheme.colorScheme.onSurface
-                )
-            )
-        }
-    ) { paddingValues ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .padding(horizontal = 16.dp)
-        ) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.settingsCardColor()),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp)
-                    ) {
-                        Text(
-                            text = tr(R.string.s_ximayinsicelve),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_yinsicelvzhaiyao),
-                            content = tr(R.string.s_yinsicelvzhaiyaoshuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_shiyongfanwei),
-                            content = tr(R.string.s_shiyongfanweishuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_shujushouji),
-                            content = tr(R.string.s_ximabushoujirenhegerenshenfenx_7e0f8)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_shuruneirong),
-                            content = tr(R.string.s_nindesuoyoushuruneirongjinbaoc_31812)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_bendicunchu),
-                            content = tr(R.string.s_ximajiangyonghushezhi_yonghuci_e9dfb)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_yingyongquanxian),
-                            content = tr(R.string.s_yingyongquanxianshuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_wangluoquanxian),
-                            content = tr(R.string.s_ximaxuyaowangluoquanxianyongyu_5544d)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_kexuanchajian),
-                            content = tr(R.string.s_kexuanchajianshuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_yuyinhemaikefeng),
-                            content = tr(R.string.s_yuyinhemaikefengshuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_jiantiebanhetongbu),
-                            content = tr(R.string.s_jiantiebangongnengjinzainindes_cfa37)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_shujugongxiang),
-                            content = tr(R.string.s_shujugongxiangshuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_shujuanquan),
-                            content = tr(R.string.s_shujuanquanshuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_nidekongzhi),
-                            content = tr(R.string.s_nidekongzhishuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_weichengnianren),
-                            content = tr(R.string.s_weichengnianrenshuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_celuegengxin),
-                            content = tr(R.string.s_celuegengxinshuoming)
-                        )
-                        
-                        PrivacySection(
-                            title = tr(R.string.s_kaiyuan),
-                            content = tr(R.string.s_ximashikaiyuanruanjian_yuandai_3c8a7)
-                        )
-                        
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = tr(R.string.s_gengxinriqi_2026nian4yue),
-                            fontSize = 12.sp,
-                            color = settingsSecondaryColor()
-                        )
-                    }
-                }
-            }
-        }
-    }
+fun PrivacyPolicyContent(onBack: () -> Unit) {
+    dev.chengeeker.appinfo.AppDocument(true, onBack)
 }
 
 @Composable
-private fun PrivacySection(title: String, content: String) {
-    Column(modifier = Modifier.padding(vertical = 8.dp)) {
-        Text(
-            text = title,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = content,
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-            lineHeight = 20.sp
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun LicensesContent(
-    onBack: () -> Unit
-) {
-    val uriHandler = LocalUriHandler.current
-    
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.settingsCardColor(),
-        topBar = {
-            TopAppBar(
-                title = { Text(tr(R.string.s_kaiyuanxukezheng)) },
-                navigationIcon = {
-                    IconButton(onClick = hapticAction(onBack)) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = tr(R.string.s_fanhui)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.settingsCardColor(),
-                    titleContentColor = MaterialTheme.colorScheme.onSurface
-                )
-            )
-        }
-    ) { paddingValues ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(AppInfo.dependencies) { item ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            uriHandler.openUri(item.url)
-                        },
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.settingsCardColor())
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = item.name,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = item.license,
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-        }
-    }
+fun LicensesContent(onBack: () -> Unit) {
+    dev.chengeeker.appinfo.AppDocument(false, onBack)
 }
