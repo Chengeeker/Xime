@@ -168,5 +168,10 @@
     "name": "Lua 5.4",
     "license": "MIT",
     "path": "app_info/lua.txt"
+  },
+  {
+    "name": "desugar_jdk_libs 2.1.5",
+    "license": "GPL-2.0 with Classpath Exception",
+    "path": "app_info/desugar.txt"
   }
 ]
