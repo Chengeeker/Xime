@@ -5,6 +5,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.WindowManager.LayoutParams.MATCH_PARENT
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,10 +31,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.kingzcheung.xime.ui.theme.performXimeHapticFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+
+@Composable
+internal fun appInfoPulse(): () -> Unit {
+    val view = LocalView.current
+    return remember(view) {
+        { view.performXimeHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK); Unit }
+    }
+}
 
 internal class AppInfoActions(
     val check: () -> Unit,
@@ -43,20 +53,20 @@ internal class AppInfoActions(
 )
 
 @Composable
-internal fun rememberAppInfo(): AppInfoActions {
+internal fun rememberAppInfo(pulse: () -> Unit): AppInfoActions {
     var checking by remember { mutableStateOf(false) }
     var document by rememberSaveable { mutableStateOf<String?>(null) }
-    if (checking) UpdateDialog(releaseFeed, appVersion, buildNumber) { checking = false }
+    if (checking) UpdateDialog(releaseFeed, appVersion, buildNumber, pulse) { checking = false }
     document?.let { page ->
         if (page == "about") {
             AlertDialog(
                 onDismissRequest = { document = null },
                 title = { Text("关于应用") },
                 text = { Text("$appName\n版本 $appVersion（$buildNumber）") },
-                confirmButton = { TextButton(onClick = { document = null }) { Text("关闭") } }
+                confirmButton = { TextButton(onClick = { pulse(); document = null }) { Text("关闭") } }
             )
         } else {
-            AppDocument(page == "privacy") { document = null }
+            AppDocument(page == "privacy", pulse) { document = null }
         }
     }
     return remember {
@@ -77,7 +87,7 @@ private fun Context.notices(): List<Notice> {
 }
 
 @Composable
-internal fun AppDocument(privacy: Boolean, close: () -> Unit) {
+internal fun AppDocument(privacy: Boolean, pulse: () -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     var selected by rememberSaveable(privacy) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
@@ -135,13 +145,13 @@ internal fun AppDocument(privacy: Boolean, close: () -> Unit) {
                 Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp).heightIn(min = 56.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = back) { Text("返回") }
+                        TextButton(onClick = { pulse(); back() }) { Text("返回") }
                         Text(title, Modifier.weight(1f).padding(start = 8.dp).semantics { heading() },
                             style = MaterialTheme.typography.titleLarge, maxLines = 2,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
                     when {
-                        failed -> TextButton(onClick = { retry++ }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        failed -> TextButton(onClick = { pulse(); retry++ }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                             Text("读取失败，点此重试")
                         }
                         !privacy && selected == null && notices != null -> {
@@ -150,7 +160,12 @@ internal fun AppDocument(privacy: Boolean, close: () -> Unit) {
                                     ListItem(
                                         headlineContent = { Text(item.name) },
                                         supportingContent = { Text(item.license) },
-                                        modifier = Modifier.clickable(role = Role.Button) { selected = item.name }
+                                        // The theme indication also vibrates on release. Use the same single
+                                        // callback as the dialog buttons for touch and accessibility actions.
+                                        modifier = Modifier.clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null, role = Role.Button
+                                        ) { pulse(); selected = item.name }
                                     )
                                 }
                             }

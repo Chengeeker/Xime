@@ -388,10 +388,10 @@ private fun InfoRow(label: String, value: String) {
 
 @Composable
 fun PrivacyPolicyContent(onBack: () -> Unit) {
-    dev.chengeeker.appinfo.AppDocument(true, onBack)
+    dev.chengeeker.appinfo.AppDocument(true, dev.chengeeker.appinfo.appInfoPulse(), onBack)
 }
 
 @Composable
 fun LicensesContent(onBack: () -> Unit) {
-    dev.chengeeker.appinfo.AppDocument(false, onBack)
+    dev.chengeeker.appinfo.AppDocument(false, dev.chengeeker.appinfo.appInfoPulse(), onBack)
 }

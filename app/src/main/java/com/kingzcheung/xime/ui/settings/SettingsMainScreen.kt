@@ -105,7 +105,7 @@ fun SettingsMainContent(
     onNavigateToBackup: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val appInfo = dev.chengeeker.appinfo.rememberAppInfo()
+    val appInfo = dev.chengeeker.appinfo.rememberAppInfo(dev.chengeeker.appinfo.appInfoPulse())
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     // 扩展商店可更新计数：进主页恢复缓存并按节流后台刷新（失败静默），展示在入口角标
