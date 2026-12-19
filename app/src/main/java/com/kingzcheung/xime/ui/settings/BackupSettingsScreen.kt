@@ -284,9 +284,9 @@ fun BackupSettingsContent(
             try {
                 val result=withContext(Dispatchers.IO){BackupManager.restore(context,plugin,entry.id,password)}
                 lastSyncAt=SettingsPreferences.getLastRimeSyncAt(context)
-                resultMessage=result.getOrElse{if(it.suppressed.isNotEmpty())"恢复失败，部分回退未完成，请保留本机资料并重试"else it.message?:"恢复失败，请检查备份和存储空间"}
+                resultMessage=result.getOrElse{if(it.suppressed.isNotEmpty())"恢复失败，部分回退未完成，请保留本机资料并重试" else it.message?:"恢复失败，请检查备份和存储空间"}
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-            catch(e:Exception){resultMessage=if(e.suppressed.isNotEmpty())"恢复失败，部分回退未完成，请保留本机资料并重试"else e.message?:"恢复失败，请重试"}
+            catch(e:Exception){resultMessage=if(e.suppressed.isNotEmpty())"恢复失败，部分回退未完成，请保留本机资料并重试" else e.message?:"恢复失败，请重试"}
             finally{password?.fill('\u0000');busyOp=null}
         }
     }
@@ -693,9 +693,9 @@ fun BackupSettingsContent(
                             try {
                                 val result=withContext(Dispatchers.IO){BackupManager.importLocal(context,uri,password)}
                                 lastSyncAt=SettingsPreferences.getLastRimeSyncAt(context)
-                                resultMessage=result.getOrElse{if(it.suppressed.isNotEmpty())"恢复失败，部分回退未完成，请保留本机资料并重试"else it.message?:"恢复失败，请重试"}
+                                resultMessage=result.getOrElse{if(it.suppressed.isNotEmpty())"恢复失败，部分回退未完成，请保留本机资料并重试" else it.message?:"恢复失败，请重试"}
                             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                            catch(e:Exception){resultMessage=if(e.suppressed.isNotEmpty())"恢复失败，部分回退未完成，请保留本机资料并重试"else e.message?:"恢复失败，请重试"}
+                            catch(e:Exception){resultMessage=if(e.suppressed.isNotEmpty())"恢复失败，部分回退未完成，请保留本机资料并重试" else e.message?:"恢复失败，请重试"}
                             finally{password?.fill('\u0000');busyOp=null}
                         }
                     })

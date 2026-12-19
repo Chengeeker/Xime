@@ -113,12 +113,12 @@ fun PluginConfigFormScreen(
                 try{
                     val archived=withContext(Dispatchers.IO){configStore.preserveUnreadableAndReset()}
                     configGeneration++;readFailure=null;confirmRecovery=false
-                    resultMessage=if(archived)"原加密资料已归档保留，请重新填写配置；旧资料尚未恢复。"else"原密钥已恢复可用，已重新读取配置。"
+                    resultMessage=if(archived)"原加密资料已归档保留，请重新填写配置；旧资料尚未恢复。" else "原密钥已恢复可用，已重新读取配置。"
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){resultMessage=e.message?:"归档失败，原资料保留"}
                 finally{recovering=false}
             }
-        }){Text(if(recovering)"处理中"else"保留并继续")}},
+        }){Text(if(recovering)"处理中" else "保留并继续")}},
         dismissButton={TextButton(enabled=!recovering,onClick=hapticAction{confirmRecovery=false}){Text("取消")}}
     )
     // 调用方已带 schema（插件设置页已在 IO 读完）时直接用；否则本组件自己在 IO 读：
@@ -283,7 +283,7 @@ private fun UiNodeEditor(
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     val initial=remember(key,configStore){runCatching{configStore.get(key)}}
     var resultMessage by remember(key){mutableStateOf<String?>(null)}
-    if(resultMessage!=null)BackupOutcomeDialog(if(key=="testConnection")"连接测试结果"else"配置保存结果",resultMessage!!){resultMessage=null}
+    if(resultMessage!=null)BackupOutcomeDialog(if(key=="testConnection")"连接测试结果" else "配置保存结果",resultMessage!!){resultMessage=null}
     var buttonBusy by remember(key) { mutableStateOf(false) }
     var value by rememberSaveable(key) {mutableStateOf(initial.getOrNull()?:field.defaultValue?:"")}
     var showSecret by rememberSaveable(key) { mutableStateOf(false) }
