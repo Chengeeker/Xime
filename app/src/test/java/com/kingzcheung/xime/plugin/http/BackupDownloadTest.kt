@@ -58,7 +58,7 @@ class BackupDownloadTest {
         private val server = tls?.serverSocketFactory?.createServerSocket(0,50,java.net.InetAddress.getByName("127.0.0.1"))
             ?: ServerSocket(0,50,java.net.InetAddress.getByName("127.0.0.1"))
         val port get()=server.localPort
-        private val origin="${if(tls==null)"http"else"https"}://localhost:$port"
+        private val origin="${if(tls==null)"http" else "https"}://localhost:$port"
         init { executor.execute {
             while(!server.isClosed) {
                 val socket=try{server.accept()}catch(_:java.io.IOException){break}

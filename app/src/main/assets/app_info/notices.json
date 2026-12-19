@@ -55,7 +55,7 @@
     "path": "app_info/rime.txt"
   },
   {
-    "name": "ONNX Runtime（原项目声明）",
+    "name": "ONNX Runtime（上游历史声明，本版未打包）",
     "license": "MIT",
     "path": "app_info/onnx.txt"
   },
@@ -173,5 +173,80 @@
     "name": "desugar_jdk_libs 2.1.5",
     "license": "GPL-2.0 with Classpath Exception",
     "path": "app_info/desugar.txt"
+  },
+  {
+    "name": "kaldi-native-fbank 1.22.3",
+    "license": "Apache-2.0",
+    "path": "app_info/voice-fbank.txt"
+  },
+  {
+    "name": "KISS FFT 131.2.0",
+    "license": "BSD-3-Clause · Unlicense",
+    "path": "app_info/voice-kissfft.txt"
+  },
+  {
+    "name": "Apache License 2.0",
+    "license": "Apache-2.0",
+    "path": "app_info/apache-2.0.txt"
+  },
+  {
+    "name": "设备同步 · aead – bytes",
+    "license": "Rust 依赖与许可 · 9 项",
+    "path": "app_info/p2p-01.txt"
+  },
+  {
+    "name": "设备同步 · cesu8 – chacha20",
+    "license": "Rust 依赖与许可 · 4 项",
+    "path": "app_info/p2p-02.txt"
+  },
+  {
+    "name": "设备同步 · chacha20poly1305 – curve25519-dalek",
+    "license": "Rust 依赖与许可 · 15 项",
+    "path": "app_info/p2p-03.txt"
+  },
+  {
+    "name": "设备同步 · digest – getrandom",
+    "license": "Rust 依赖与许可 · 8 项",
+    "path": "app_info/p2p-04.txt"
+  },
+  {
+    "name": "设备同步 · getrandom – hybrid-array",
+    "license": "Rust 依赖与许可 · 8 项",
+    "path": "app_info/p2p-05.txt"
+  },
+  {
+    "name": "设备同步 · inout – jni-sys",
+    "license": "Rust 依赖与许可 · 5 项",
+    "path": "app_info/p2p-06.txt"
+  },
+  {
+    "name": "设备同步 · jni-sys – opaque-debug",
+    "license": "Rust 依赖与许可 · 7 项",
+    "path": "app_info/p2p-07.txt"
+  },
+  {
+    "name": "设备同步 · pin-project-lite – rand_core",
+    "license": "Rust 依赖与许可 · 8 项",
+    "path": "app_info/p2p-08.txt"
+  },
+  {
+    "name": "设备同步 · ring – sha2",
+    "license": "Rust 依赖与许可 · 5 项",
+    "path": "app_info/p2p-09.txt"
+  },
+  {
+    "name": "设备同步 · sha2 – tracing-core",
+    "license": "Rust 依赖与许可 · 14 项",
+    "path": "app_info/p2p-10.txt"
+  },
+  {
+    "name": "设备同步 · typenum – zeroize",
+    "license": "Rust 依赖与许可 · 7 项",
+    "path": "app_info/p2p-11.txt"
+  },
+  {
+    "name": "设备同步 · zmij",
+    "license": "Rust 依赖与许可 · 1 项",
+    "path": "app_info/p2p-12.txt"
   }
 ]
