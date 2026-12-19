@@ -480,11 +480,23 @@ fun SettingsMainContent(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
+                    SettingsItem(
+                        icon = Icons.TwoTone.Share,
+                        title = tr(R.string.s_fenxiangyingyong),
+                        subtitle = tr(R.string.s_jiangxima_tuijian_gei_haoyou),
+                        onClick = { shareApp(context) },
+                        showArrow = true
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 56.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
                     listOf(
                         Triple(Icons.TwoTone.SystemUpdate, "检查更新", appInfo.check),
-                        Triple(Icons.TwoTone.Info, "关于应用", onNavigateToAbout),
                         Triple(Icons.TwoTone.Description, "开放源代码许可", appInfo.licenses),
-                        Triple(Icons.TwoTone.PrivacyTip, "隐私政策", appInfo.privacy)
+                        Triple(Icons.TwoTone.PrivacyTip, "隐私政策", appInfo.privacy),
+                        Triple(Icons.TwoTone.Info, "关于应用", onNavigateToAbout)
                     ).forEachIndexed { index, (icon, title, action) ->
                         if (index > 0) {
                             HorizontalDivider(
@@ -495,18 +507,6 @@ fun SettingsMainContent(
                         }
                         SettingsItem(icon, title, subtitle = "", onClick = action, showArrow = true)
                     }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 56.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                    SettingsItem(
-                        icon = Icons.TwoTone.Share,
-                        title = tr(R.string.s_fenxiangyingyong),
-                        subtitle = tr(R.string.s_jiangxima_tuijian_gei_haoyou),
-                        onClick = { shareApp(context) },
-                        showArrow = true
-                    )
                 })
             }
         }
