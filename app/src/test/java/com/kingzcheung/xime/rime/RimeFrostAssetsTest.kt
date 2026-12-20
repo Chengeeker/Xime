@@ -44,6 +44,39 @@ class RimeFrostAssetsTest {
     }
 
     @Test
+    fun chineseEnglishTranslatorsHaveCompleteOfflineTables() {
+        val resources = File(bundle, "rime_frost_data/en_dicts")
+        fun rows(name: String) = File(resources, "$name.txt").readLines()
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+        val full = rows("cn_en")
+        val fly = rows("cn_en_flypy")
+        assertTrue(full.containsAll(listOf("B站\tbzhan", "U盘\tupan", "QQ音乐\tqqyinyue")))
+        assertTrue(fly.containsAll(listOf("B站\tbvj", "U盘\tupj", "QQ音乐\tqqybyt")))
+        assertEquals(
+            full.filter { it.substringAfter('\t').startsWith("u") }
+                .map { it.replaceFirst("\tu", "\t") },
+            rows("cn_en_radical"),
+        )
+
+        val expected = mapOf(
+            "rime_frost" to setOf("cn_en", "cn_en_radical"),
+            "rime_frost_double_pinyin_flypy" to setOf("cn_en_flypy"),
+            "rime_frost_mixed_flypy" to setOf("cn_en", "cn_en_flypy"),
+        )
+        expected.forEach { (schema, tables) ->
+            val text = File(bundle, "$schema.schema.yaml").readText()
+            val translators = Regex("""(?m)^    - table_translator@(cn_en\w*)""").findAll(text)
+            val actual = translators.map { match ->
+                val block = text.substringAfter("\n" + match.groupValues[1] + ":\n").substringBefore("\n\n")
+                assertTrue(block.contains("db_class: stabledb"))
+                assertTrue(block.contains("enable_completion: false"))
+                block.substringAfter("user_dict: rime_frost_data/en_dicts/").substringBefore('\n')
+            }.toList()
+            assertEquals(schema, tables.sorted(), actual.sorted())
+        }
+    }
+
+    @Test
     fun optionalCellPackageContainsEveryTableImportedByItsSchema() {
         val projectRoot = sequenceOf(File("app"), File("."))
             .first { File(it, "optional/rime-frost-cells").isDirectory }

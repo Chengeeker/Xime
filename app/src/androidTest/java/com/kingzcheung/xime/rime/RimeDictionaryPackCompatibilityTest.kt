@@ -21,6 +21,10 @@ class RimeDictionaryPackCompatibilityTest {
         testUserDir.deleteRecursively()
         check(testUserDir.mkdirs())
         copyFrostBuildCache(File(rimeDir, "build"), File(testUserDir, "build"))
+        val tables = "rime_frost_data/en_dicts"
+        listOf("cn_en", "cn_en_flypy", "cn_en_radical").forEach { name ->
+            File(rimeDir, "$tables/$name.txt").copyTo(File(testUserDir, "$tables/$name.txt"))
+        }
         File(testUserDir, "default.custom.yaml").writeText(
             """patch:
   schema_list:
@@ -72,16 +76,25 @@ class RimeDictionaryPackCompatibilityTest {
 
             val queries = mapOf(
             "rime_frost" to listOf(
+                Triple("bzhan", "B站", false),
+                Triple("upan", "U盘", false),
+                Triple("vzhan", "V站", false),
                 Triple("chengehudongtianmoben", "尘歌壶洞天摹本", true),
                 Triple("falushanyaoyuerenwu", "珐露珊邀约任务", false),
                 Triple("funingna", "芙宁娜", true),
             ),
             "rime_frost_double_pinyin_flypy" to listOf(
+                Triple("bvj", "B站", false),
+                Triple("qqybyt", "QQ音乐", false),
                 Triple("ifgehudstmmobf", "尘歌壶洞天摹本", true),
                 Triple("faluujycytrfwu", "珐露珊邀约任务", false),
                 Triple("funkna", "芙宁娜", true),
             ),
                 "rime_frost_mixed_flypy" to listOf(
+                Triple("bzhan", "B站", false),
+                Triple("bvj", "B站", false),
+                Triple("qqyinyue", "QQ音乐", false),
+                Triple("qqybyt", "QQ音乐", false),
                 Triple("chengehudongtianmoben", "尘歌壶洞天摹本", true),
                 Triple("ifgehudstmmobf", "尘歌壶洞天摹本", true),
                 Triple("falushanyaoyuerenwu", "珐露珊邀约任务", false),

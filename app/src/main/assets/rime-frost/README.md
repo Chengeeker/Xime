@@ -11,6 +11,7 @@
 - The base dictionary's core imports under `rime_frost_data/cn_dicts/`.
 - The 23 optional cell dictionaries are packaged in `Xime-Frost-Cell-Dictionaries.zip` and imported as `rime_frost_cells`.
 - Both active English tables imported by the bundled `rime_frost_melt_eng.dict.yaml`, plus the English translator dictionary itself.
+- Exact-match Chinese-English tables under `rime_frost_data/en_dicts/` from the same pinned snapshot. Full pinyin and Flypy use their respective tables. Mixed mode queries both. The small `cn_en_radical.txt` index is derived from lowercase u-prefixed entries in `cn_en.txt` because full pinyin consumes the u prefix for radical lookup.
 - Radical lookup and auxiliary-code dictionaries, the Frost custom-phrase seed, and the referenced `rime_frost_symbols_v.yaml`.
 - Fourteen referenced Frost Lua modules and `lua/rime_frost_aux_code/moqi_aux_code.txt`.
 - Six referenced OpenCC configurations and their text/binary dictionaries.

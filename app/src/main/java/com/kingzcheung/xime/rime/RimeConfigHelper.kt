@@ -39,7 +39,7 @@ object RimeConfigHelper {
 
     private const val ASSETS_RIME_DIR = "rime"
     private const val ASSETS_RIME_FROST_DIR = "rime-frost"
-    private const val RIME_FROST_BUNDLE_REVISION = "f1bc68b308adcca916c51bcaad25a267876e6efe"
+    private const val RIME_FROST_BUNDLE_REVISION = "f1bc68b308adcca916c51bcaad25a267876e6efe-cn-en-1"
     private const val RIME_FROST_ASSET_MANIFEST = "rime_frost_assets.properties"
     private const val BUFFER_SIZE = 8192
     /** 内置 OpenCC 简繁转换数据：随内置方案集放在 assets/rime/opencc。 */

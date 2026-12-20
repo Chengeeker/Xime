@@ -72,6 +72,7 @@ engine:
     - table_translator@custom_phrase    # 自定义短语 custom_phrase.txt
     - table_translator@melt_eng         # 英文输入
     - table_translator@cn_en            # 中英混合词汇
+    - table_translator@cn_en_radical  # 拆字前缀 u 已由分段器消费
     - table_translator@radical_lookup   # 部件拆字反查
     - lua_translator@*rime_frost_unicode            # Unicode
     - lua_translator@*rime_frost_number_translator  # 数字、金额大写
@@ -264,12 +265,24 @@ melt_eng:
 
 # 中英混合词汇
 cn_en:
+  tags: [ abc, calculator ]
   dictionary: ""
-  user_dict: en_dicts/cn_en
+  user_dict: rime_frost_data/en_dicts/cn_en
   db_class: stabledb
-  enable_completion: true
+  enable_completion: false
   enable_sentence: false
-  initial_quality: 0.1
+  initial_quality: 1.55
+  comment_format:
+    - xform/^.+$//
+
+cn_en_radical:
+  tag: radical_lookup
+  dictionary: ""
+  user_dict: rime_frost_data/en_dicts/cn_en_radical
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 1.55
   comment_format:
     - xform/^.+$//
 

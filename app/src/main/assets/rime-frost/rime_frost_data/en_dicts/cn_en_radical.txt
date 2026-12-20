@@ -1,0 +1,19 @@
+# Rime table
+# coding: utf-8
+# Derived from rime-frost en_dicts/cn_en.txt (rime-ice).
+# affix_segmentor consumes the leading u before the table sees the code.
+UU加速器	ujiasuqi
+U盘	pan
+Up主	pzhu
+U盾	dun
+U形	xing
+U形管	xingguan
+UIM卡	imka
+USIM卡	simka
+U型锁	xingsuo
+USB线	sbxian
+USB口	sbkou
+USB接口	sbjiekou
+U形转弯	xingzhuanwan
+USB手指	sbshouzhi
+USB记忆棒	sbjiyibang
