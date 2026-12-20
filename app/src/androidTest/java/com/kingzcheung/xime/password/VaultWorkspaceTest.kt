@@ -55,16 +55,18 @@ class VaultWorkspaceTest {
         BitwardenVaultEntry("i", title = "已删除", deleted = true),
     ) + List(15) { BitwardenVaultEntry("item$it", title = "工作空间 ${it + 1}", folderId = "f2") }
 
-    private fun present() {
+    private fun present(narrow: Boolean = false) {
         state.contents = VaultContents(1, items, mapOf("f1" to "日常", "f2" to "工作"))
         state.status = BitwardenVaultStatus("tester@example.test", loginCount = 18, autofillCount = 3,
             configured = true, unlocked = true)
         compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, font.floatValue)) {
-                XimeTheme(darkTheme = dark.value, themeId = "lavender_purple") {
-                    VaultWorkspace(state, onExit = {}, onSettings = {}, onUnlock = {}, onSync = { syncCount++ }, onLock = { state.clear() },
-                        onSave = { saved = it }, onTrash = { trashed = it })
+                Box(if (narrow) Modifier.width(320.dp) else Modifier) {
+                    XimeTheme(darkTheme = dark.value, themeId = "lavender_purple") {
+                        VaultWorkspace(state, onExit = {}, onSettings = {}, onUnlock = {}, onSync = { syncCount++ }, onLock = { state.clear() },
+                            onSave = { saved = it }, onTrash = { trashed = it })
+                    }
                 }
             }
         }
@@ -82,6 +84,73 @@ class VaultWorkspaceTest {
     private fun text(label: String) = compose.onNodeWithText(label)
     private fun icon(label: String) = compose.onNodeWithContentDescription(label)
     private fun tab(label: String) = compose.onNode(hasText(label) and hasClickAction() and isSelectable())
+
+    @Test fun narrowHeaderLeavesContentClearAndKeepsSyncAvailable() {
+        font.floatValue = 1.35f
+        present(narrow = true)
+        val add = icon("新增条目").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val title = text("我的密码库").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(add.top <= title.top && add.bottom >= title.bottom && add.left >= title.right)
+        icon("同步密码库").assertDoesNotExist()
+        shot("narrow")
+        icon("账户和锁定").performClick()
+        text("同步密码库").performClick()
+        compose.runOnIdle { assertEquals(1, syncCount) }
+        icon("新增条目").performTouchInput { click() }
+        icon("保存到 Bitwarden").assertIsNotEnabled()
+    }
+
+    @Test fun headerSaveRequiresCurrentEditableDraftAndHidesRevealedPassword() {
+        present()
+        text("登录").performClick()
+        text("Aurora").performClick()
+        icon("编辑条目").performTouchInput { doubleClick() }
+        icon("保存到 Bitwarden").assertIsNotEnabled()
+        compose.runOnIdle { assertNull(saved) }
+        text("收藏").performClick()
+        icon("保存到 Bitwarden").assertIsEnabled()
+        text("收藏").performClick()
+        icon("保存到 Bitwarden").assertIsNotEnabled()
+        text("收藏").performClick()
+        val save = icon("保存到 Bitwarden").assertIsEnabled()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        text("生成 20 位随机密码").performScrollTo().performClick()
+        icon("保存到 Bitwarden").assertIsNotEnabled()
+        compose.runOnIdle { save(); assertNull(saved) }
+        text("取消").performScrollTo().performClick()
+        icon("显示密码").performScrollTo().performClick()
+        icon("隐藏密码").assertExists()
+        compose.runOnIdle { state.busy = true }
+        icon("保存到 Bitwarden").assertIsNotEnabled()
+        compose.runOnIdle { save(); assertNull(saved); state.busy = false }
+        icon("保存到 Bitwarden").performTouchInput { click() }
+        icon("显示密码").assertExists()
+        compose.runOnIdle { assertEquals(state.draft, saved); saved = null }
+        compose.runOnIdle {
+            state.clear()
+            save()
+            assertNull(saved)
+            assertNull(state.draft)
+        }
+    }
+
+    @Test fun pausedEditorCannotSave() {
+        present()
+        text("登录").performClick()
+        text("Aurora").performClick()
+        icon("编辑条目").performClick()
+        text("收藏").performClick()
+        val save = icon("保存到 Bitwarden").assertIsEnabled()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        try {
+            compose.runOnUiThread { save(); assertNull(saved) }
+        } finally {
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        icon("保存到 Bitwarden").assertIsEnabled()
+    }
 
     @Test fun previewAndBrowse() {
         present()
@@ -206,6 +275,7 @@ class VaultWorkspaceTest {
             state.checkBeforeRetry = true
         }
         text("知道了").performClick()
+        icon("保存到 Bitwarden").assertIsNotEnabled()
         text("核对云端条目").performScrollTo().performClick()
         text("查看草稿").performClick()
         text("Aurora").assertIsNotEnabled()

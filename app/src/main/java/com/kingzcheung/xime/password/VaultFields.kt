@@ -154,6 +154,16 @@ private fun SecretButton(label: String, revealed: Boolean, enabled: Boolean, tog
     }
 }
 
+internal class VaultEditorControls {
+    val revealed = mutableStateOf<String?>(null)
+    val replace = mutableStateOf(false)
+
+    fun reset() {
+        revealed.value = null
+        replace.value = false
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VaultEditor(
@@ -163,14 +173,15 @@ internal fun VaultEditor(
     checkBeforeRetry: Boolean,
     padding: PaddingValues,
     active: Boolean,
+    controls: VaultEditorControls,
+    canSave: Boolean,
     onChange: ((BitwardenVaultEntry) -> BitwardenVaultEntry) -> Unit,
     onSave: () -> Unit,
     onReview: () -> Unit,
     onTrash: () -> Unit,
 ) {
-    var revealed by remember(draft.id, draft.type, active) { mutableStateOf<String?>(null) }
-    var replace by remember(draft.id, draft.type, active) { mutableStateOf(false) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { revealed = null; replace = false }
+    var revealed by controls.revealed
+    var replace by controls.replace
     val editable = active && !busy && !checkBeforeRetry && draft.unavailableReason.isEmpty() && draft.type in BitwardenEntryCodec.fields
     fun toggle(field: String) { if (active) revealed = if (revealed == field) null else field }
     fun generate(confirmed: Boolean = false) {
@@ -282,8 +293,7 @@ internal fun VaultEditor(
             }
         }
         item {
-            Button(onClick = hapticAction { revealed = null; onSave() },
-                enabled = editable && draft.title.isNotBlank() && !replace, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = hapticAction(onSave), enabled = canSave, modifier = Modifier.fillMaxWidth()) {
                 Text("保存到 Bitwarden")
             }
         }

@@ -133,10 +133,12 @@ internal fun VaultTitleBar(title: String, onBack: () -> Unit, actions: @Composab
 }
 
 @Composable
-private fun AccountActions(status: BitwardenVaultStatus, busy: Boolean, onSync: () -> Unit, onLock: () -> Unit) {
+private fun AccountActions(
+    status: BitwardenVaultStatus, busy: Boolean, syncInMenu: Boolean, onSync: () -> Unit, onLock: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
-    IconButton(onClick = hapticAction(onSync), enabled = !busy) {
+    if (!syncInMenu) IconButton(onClick = hapticAction(onSync), enabled = !busy) {
         Icon(Icons.Outlined.Sync, "同步密码库")
     }
     Box(Modifier.padding(end = 4.dp)) {
@@ -156,6 +158,12 @@ private fun AccountActions(status: BitwardenVaultStatus, busy: Boolean, onSync: 
                 Text("登录 ${status.loginCount} 条 · 可自动填充 ${status.autofillCount} 条",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
+            if (syncInMenu) DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.Sync, null) },
+                text = { Text("同步密码库") },
+                enabled = !busy,
+                onClick = { menu = false; onSync() },
+            )
             DropdownMenuItem(
                 leadingIcon = { Icon(Icons.Outlined.Lock, null) },
                 text = { Text("锁定密码库") },
@@ -273,12 +281,15 @@ internal fun VaultWorkspace(
     var unlockAttempt by remember { mutableIntStateOf(0) }
     val focus = LocalFocusManager.current
     val generation = state.generation
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val owner = LocalLifecycleOwner.current
+    val lifecycle by owner.lifecycle.currentStateFlow.collectAsState()
     val current = state.contents
     val catalog = remember(current) { current?.let(::VaultCatalog) }
     val active = state.unlocked
     val detail = state.viewingEntry
     val draft = state.draft
+    val controls = remember(editor, draft?.id, draft?.type) { VaultEditorControls() }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { controls.reset() }
     val filter = state.filter
     val tab = state.tab
     val query = if (tab == 1) state.codeQuery else state.query
@@ -291,9 +302,8 @@ internal fun VaultWorkspace(
             previewReady = true
         }
     }
-    val allowAdd = active && tab == 0 && filter != archive && filter != trash &&
+    val showAdd = showNav && active && tab == 0 && filter != archive && filter != trash &&
         (filter?.kind != VaultBrowseFilter.Kind.Type || filter.type in BitwardenEntryCodec.fields)
-    val showAdd = allowAdd && showNav
     val home = rememberLazyListState()
     val list = rememberLazyListState()
     val tokens = rememberLazyListState()
@@ -338,7 +348,7 @@ internal fun VaultWorkspace(
     }
     fun edit(entry: BitwardenVaultEntry): Boolean {
         if (!state.unlocked || state.busy || state.draft != null || generation != state.generation ||
-            tab != state.tab || detail !== state.viewingEntry) return false
+            tab != state.tab || detail !== state.viewingEntry || owner.lifecycle.currentState != Lifecycle.State.RESUMED) return false
         focus.clearFocus()
         state.message = ""
         state.checkBeforeRetry = false
@@ -346,6 +356,23 @@ internal fun VaultWorkspace(
         state.draft = entry
         return true
     }
+    fun currentDraft(expected: BitwardenVaultEntry) = state.draft?.takeIf {
+        state.confirmation == null && !state.busy && !state.checkBeforeRetry && state.unlocked &&
+            state.generation == generation && editor == editSession && it.id == expected.id && it.type == expected.type &&
+            it.unavailableReason.isEmpty() && it.type in BitwardenEntryCodec.fields
+    }
+    fun readyToSave() = draft?.let { currentDraft(it) }?.takeIf { entry ->
+        !controls.replace.value && entry.title.isNotBlank() &&
+            (entry.id.isEmpty() || (entry.id == state.viewingEntry?.id && entry != state.viewingEntry))
+    }
+    fun saveDraft() {
+        if (owner.lifecycle.currentState != Lifecycle.State.RESUMED) return
+        val current = readyToSave() ?: return
+        controls.reset()
+        focus.clearFocus()
+        onSave(current)
+    }
+    val canSave = lifecycle == Lifecycle.State.RESUMED && readyToSave() != null
     BackHandler { back() }
     pending?.let { request ->
         if (draft != null) key(request) {
@@ -404,9 +431,15 @@ internal fun VaultWorkspace(
             val header = systemTop + 56.dp
             val search = if (active && tab != 2 && (!split || showNav)) with(LocalDensity.current) { 16.dp + maxOf(40.dp, 20.sp.toDp()) } else 0.dp
             val padding = PaddingValues(start = 16.dp, end = 16.dp, top = header + search + 8.dp,
-                bottom = if (compact) safeBottom + 16.dp else nav + if (allowAdd) 80.dp else 16.dp)
+                bottom = (if (compact) safeBottom else nav) + 16.dp)
             val body = PaddingValues(top = header, bottom = safeBottom)
             val horizontal = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+            // 留出返回键、三项操作和“我的密码库”五个字的宽度。
+            val syncInMenu = showAdd && with(LocalDensity.current) {
+                val sides = horizontal.getLeft(this, LocalLayoutDirection.current) +
+                    horizontal.getRight(this, LocalLayoutDirection.current)
+                maxWidth - sides.toDp() < 232.dp + 18.sp.toDp() * 5
+            }
             VaultBackdropHost(
                 captureAllowed = active && showNav && previewReady && tab == 0 && lifecycle == Lifecycle.State.RESUMED,
                 overlay = {
@@ -418,16 +451,14 @@ internal fun VaultWorkspace(
                             }
                         }
                         VaultSheet(draft) { shown, visible ->
-                            fun currentDraft() = state.draft?.takeIf {
-                                visible && state.confirmation == null && !state.busy && !state.checkBeforeRetry && state.unlocked && state.generation == generation &&
-                                    editor == editSession && it.id == shown.id && it.type == shown.type
-                            }
+                            fun editable() = if (visible) currentDraft(shown) else null
                             key(editor) {
                                 VaultEditor(shown, state.busy, state.message, state.checkBeforeRetry, body, visible,
-                                    onChange = { update -> currentDraft()?.let { state.draft = update(it) } },
-                                    onSave = { currentDraft()?.takeIf { it.title.isNotBlank() }?.let(onSave) },
+                                    controls = controls, canSave = visible && canSave,
+                                    onChange = { update -> editable()?.let { state.draft = update(it) } },
+                                    onSave = { if (visible) saveDraft() },
                                     onReview = { if (state.checkBeforeRetry && visible) requestConfirmation(trash = false) },
-                                    onTrash = { if (currentDraft() != null) requestConfirmation(trash = true) },
+                                    onTrash = { if (editable() != null) requestConfirmation(trash = true) },
                                 )
                             }
                         }
@@ -435,17 +466,23 @@ internal fun VaultWorkspace(
                     VaultHeaderSurface(Modifier.align(Alignment.TopCenter)) {
                         VaultTitleBar(title, { back() }) {
                             when {
-                                draft != null -> Unit
+                                draft != null -> key(editor, draft.type) {
+                                    IconButton(onClick = hapticAction { saveDraft() }, enabled = canSave) {
+                                        Icon(Icons.Outlined.Check, "保存到 Bitwarden")
+                                    }
+                                }
                                 detail != null -> if (detail.unavailableReason.isEmpty()) {
                                     IconButton({ edit(detail) }, enabled = !state.busy) { Icon(Icons.Outlined.Edit, "编辑条目") }
                                 }
                                 active -> {
-                                    if (showAdd && compact) {
-                                        IconButton({ edit(newVaultDraft(filter, current?.folders.orEmpty())) }) {
+                                    if (showAdd) {
+                                        IconButton(onClick = hapticAction {
+                                            if (filter == state.filter) edit(newVaultDraft(filter, current?.folders.orEmpty()))
+                                        }, enabled = !state.busy) {
                                             Icon(Icons.Outlined.Add, "新增条目")
                                         }
                                     }
-                                    AccountActions(state.status, state.busy, onSync, onLock)
+                                    AccountActions(state.status, state.busy, syncInMenu, onSync, onLock)
                                 }
                             }
                         }
@@ -467,13 +504,6 @@ internal fun VaultWorkspace(
                     }
                     if (showNav && !compact) {
                         VaultNavigation(tab, { select(it) }, Modifier.align(Alignment.BottomCenter))
-                        if (showAdd && !state.busy) {
-                            FloatingActionButton(
-                                onClick = { edit(newVaultDraft(filter, current?.folders.orEmpty())) },
-                                modifier = Modifier.align(Alignment.BottomEnd).windowInsetsPadding(horizontal)
-                                    .padding(end = 16.dp, bottom = nav + 8.dp),
-                            ) { Icon(Icons.Outlined.Add, "新增条目") }
-                        }
                     }
                     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
                 },
