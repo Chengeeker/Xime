@@ -10,12 +10,15 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -51,6 +54,7 @@ class KeycapPreviewTest {
         compose.waitUntil(timeoutMillis = 5_000) {
             automation.rootInActiveWindow?.packageName?.toString() == context.packageName
         }
+        automation.waitForIdle(120, 3_000)
         val bitmap = checkNotNull(automation.takeScreenshot())
         context.openFileOutput("$name.png", 0).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -120,6 +124,7 @@ class KeycapPreviewTest {
                 .remove(SettingsPreferences.KEY_GLASS_STRENGTH).commit()
             val baseline = keys.associateWith { prefs.all[it] }
             compose.setContent { XimeTheme { ThemeSettingsContent(onBack = {}) } }
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription(theme.name))
             compose.onNodeWithContentDescription(theme.name).performScrollTo().performClick()
             compose.onNodeWithText(tr(R.string.glass_options_frosted)).performScrollTo().assertIsSelected()
             captureSheet("glass-frosted")
@@ -134,6 +139,7 @@ class KeycapPreviewTest {
             compose.onNodeWithText(tr(R.string.glass_options_custom)).performScrollTo().performClick()
             compose.onNodeWithContentDescription(tr(R.string.glass_options_refraction)).performScrollTo()
                 .performSemanticsAction(SemanticsActions.SetProgress) { it(126f) }
+            compose.onNodeWithText("126%").performScrollTo().assertIsDisplayed()
             captureSheet("glass-optics")
             compose.onNodeWithContentDescription(tr(R.string.glass_strength)).performScrollTo()
                 .performSemanticsAction(SemanticsActions.SetProgress) { it(80f) }
@@ -150,6 +156,7 @@ class KeycapPreviewTest {
             compose.waitForIdle()
             assertEquals(CRYSTAL_GLASS_ID, SettingsPreferences.getKeyboardTheme(context))
             assertEquals(80, SettingsPreferences.getGlassStrength(context))
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(tr(R.string.keycaps_title)))
             compose.onNodeWithText(tr(R.string.keycaps_title)).performScrollTo().performClick()
             val saved = SettingsPreferences.getGlassAppearance(context)
             assertEquals(GlassMode.CUSTOM, saved.mode)

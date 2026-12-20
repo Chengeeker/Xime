@@ -21,6 +21,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kingzcheung.xime.settings.KeycapAppearance
 import com.kingzcheung.xime.settings.KeycapStyle
+import com.kingzcheung.xime.ui.isTablet
 import com.kingzcheung.xime.ui.keyboard.KeyboardCallbacks
 import com.kingzcheung.xime.ui.keyboard.KeyboardLayout
 import com.kingzcheung.xime.ui.keyboard.ProvideKeycaps
@@ -43,7 +44,7 @@ class KeycapRenderingTest {
 
     @Test
     fun customOpticsChangePixelsInBothLocalAndTranslucentLayers() {
-        var lens by mutableStateOf(LucentGlass())
+        var lens by mutableStateOf(LucentGlass(0, 0, 0f, 0))
         var opacity by mutableStateOf(1f)
         compose.setContent {
             Box(
@@ -55,6 +56,7 @@ class KeycapRenderingTest {
         val surface = compose.onNodeWithTag("surface")
         fun snapshot(config: LucentGlass): Bitmap {
             compose.runOnIdle { lens = config }
+            compose.waitForIdle()
             return surface.captureToImage().asAndroidBitmap()
         }
         val base = LucentGlass(refraction = 120, dispersion = 0, blur = 0f, highlight = 0)
@@ -79,9 +81,11 @@ class KeycapRenderingTest {
         var themeId by mutableStateOf("frost_mist")
         var dark by mutableStateOf(false)
         var glass by mutableStateOf(GlassAppearance())
+        var qPosition = 0.055f
         val test = InstrumentationRegistry.getInstrumentation()
         val saveEvidence = InstrumentationRegistry.getArguments().getString("captureKeyboard") == "true"
         compose.setContent {
+            qPosition = if (isTablet()) 0.14f else 0.055f
             XimeTheme(darkTheme = dark, themeId = themeId) {
                 ProvideKeycaps(themeId, dark, current, glass = themeId == CRYSTAL_GLASS_ID, accent = glass.accent) {
                     Box(
@@ -136,7 +140,7 @@ class KeycapRenderingTest {
                 }
             }
             if (index == 0) reference = bitmap else assertFalse("$id $keycaps", bitmap.sameAs(reference))
-            keyboard.performTouchInput { click(percentOffset(0.055f, 0.13f)) }
+            keyboard.performTouchInput { click(percentOffset(qPosition, 0.13f)) }
             compose.runOnIdle {
                 assertEquals(index + 1, presses.size)
                 assertEquals(presses.first(), presses.last())

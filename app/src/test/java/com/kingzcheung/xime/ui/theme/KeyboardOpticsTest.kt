@@ -9,6 +9,13 @@ import org.junit.Test
 
 class KeyboardOpticsTest {
     @Test
+    fun neutralLensNeedsNoShader() {
+        assertTrue(!LucentGlass(0, 250, 3f, 0).hasLensEffect)
+        assertTrue(LucentGlass(1, 0, 0f, 0).hasLensEffect)
+        assertTrue(LucentGlass(0, 0, 0f, 1).hasLensEffect)
+    }
+
+    @Test
     fun modesKeepFrostedPaletteAndIsolateCustomParameters() {
         val frosted = GlassAppearance()
         val classic = frosted.copy(mode = GlassMode.CLASSIC)

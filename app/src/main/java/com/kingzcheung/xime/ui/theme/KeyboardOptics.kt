@@ -32,6 +32,7 @@ internal fun GlassAppearance.keyboardLens(): LucentGlass? = when (mode) {
     GlassMode.CUSTOM -> custom
 }
 
+internal val LucentGlass.hasLensEffect: Boolean get() = refraction > 0 || highlight > 0
 internal val LucentGlass.edgeShift: Float get() = refraction * 0.01f
 internal val LucentGlass.colorSeparation: Float get() = dispersion * 0.00032f
 internal val LucentGlass.rimIntensity: Float get() = highlight * 0.01f
@@ -59,7 +60,7 @@ internal fun Modifier.keyboardOptics(
     appearance: GlassAppearance,
 ): Modifier {
     val lens = appearance.keyboardLens() ?: return this
-    val shader = if (Build.VERSION.SDK_INT >= 33) remember { KeyboardShader() } else null
+    val shader = if (Build.VERSION.SDK_INT >= 33 && lens.hasLensEffect) remember { KeyboardShader() } else null
     return drawWithCache {
         if (size.width <= 0f || size.height <= 0f || alpha <= 0f) return@drawWithCache onDrawBehind {}
         val radius = minOf(cornerRadius.coerceAtLeast(0).dp.toPx(), size.width / 2f, size.height)
@@ -150,7 +151,7 @@ private fun CacheDrawScope.lensEffect(
         val px = lens.blur.dp.toPx()
         RenderEffect.createBlurEffect(px, px, Shader.TileMode.CLAMP)
     } else null
-    if (lens.refraction == 0 && lens.highlight == 0) return blur
+    if (!lens.hasLensEffect) return blur
     if (Build.VERSION.SDK_INT < 33 || shader == null) return blur
     val optics = shader.effect(lens, size, density, radius)
     return if (blur == null) optics else RenderEffect.createChainEffect(optics, blur)

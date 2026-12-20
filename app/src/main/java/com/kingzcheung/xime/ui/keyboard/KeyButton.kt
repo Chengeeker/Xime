@@ -111,6 +111,31 @@ internal fun adaptiveBubbleScale(contentScale: Float): Float =
 internal fun adaptiveHintOffsetDp(contentScale: Float): Float =
     (14f + (contentScale - 1f) * 25f).coerceIn(14f, 24f)
 
+/** 矮键先收紧上标边距，再借用主字下方留白。所有尺寸均为缩放后的 dp。 */
+internal fun shortKeyHintShift(height: Float, main: Float, hint: Float, top: Float = 2f): Float {
+    if (!height.isFinite() || !main.isFinite() || !hint.isFinite() || main <= 0f || hint <= 0f) return 0f
+    val room = (height - main) / 2f
+    if (room >= top + hint * 1.25f) return 0f
+    return (2f + hint * 1.25f - room).coerceIn(1f, 6f)
+        .coerceAtMost((room - 1f).coerceAtLeast(0f))
+}
+
+private fun Modifier.cornerHintPadding(shift: Float, tablet: Boolean, rounded: Boolean, radius: Dp) =
+    padding(
+        top = when {
+            shift > 0f -> 1.dp
+            tablet -> 5.dp
+            rounded && radius >= 10.dp -> 3.dp
+            else -> 2.dp
+        },
+        end = when {
+            shift > 0f -> (radius / 2).coerceIn(4.dp, 8.dp)
+            tablet -> 10.dp
+            rounded -> (radius / 2).coerceIn(4.dp, 8.dp)
+            else -> 4.dp
+        },
+    )
+
 /**
  * 是否应由按键接管横向滑动、抑制父层光标手势。
  *
@@ -1030,6 +1055,17 @@ fun SwipeableKeyButton(
             // 两侧权重相等 → 主字符仍被顶到正中，提示则各自居中于左右空档。
             val hasHorizontalHint =
                 !swipeLeftKeyLabel.isNullOrEmpty() || !swipeRightKeyLabel.isNullOrEmpty()
+            val swipeHintCorner = LocalSwipeHintCorner.current
+            val upLabel = swipeUpKeyLabel ?: swipeText
+            val mainSize = ((if (fontSize != TextUnit.Unspecified) fontSize.value
+                else if (text.length > 2) 14f else 18f) * contentScale * labelScale).sp
+            val shift = if (swipeHintCorner && !upLabel.isNullOrEmpty() && '\n' !in upLabel &&
+                badgeText == null && swipeDownKeyLabel.isNullOrEmpty() && !hasHorizontalHint &&
+                icon == null && text.length == 1 && text[0].lowercaseChar() in 'a'..'z'
+            ) with(density) {
+                shortKeyHintShift(maxHeight.value, mainSize.toDp().value, effectiveSwipeFontSize.toDp().value,
+                    if (hintExtraScale > 1f) 5f else 2f)
+            } else 0f
             val mainContent: @Composable () -> Unit = {
                 if (icon != null) {
                     Icon(
@@ -1042,7 +1078,8 @@ fun SwipeableKeyButton(
                     Text(
                         text = text,
                         color = textColor,
-                        fontSize = ((if (fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) fontSize.value else if (text.length > 2) 14f else 18f) * contentScale * labelScale).sp,
+                        fontSize = mainSize,
+                        modifier = if (shift > 0f) Modifier.offset(y = shift.dp) else Modifier,
                         // 平板大键（hintExtraScale > 1）单字母也用 Medium，避免大键面上 Normal 显细
                         fontWeight = labelWeight ?: if (text.length > 2 || hintExtraScale > 1f) FontWeight.Medium else FontWeight.Normal,
                         textAlign = TextAlign.Center,
@@ -1086,9 +1123,8 @@ fun SwipeableKeyButton(
             // 角标已表达该信息；swipeText 状态保持非空，上滑触发与气泡不受影响。
             // 键矮场景（LocalSwipeHintCorner，手机横屏）：提示画角标（上=右上角、下=底部），
             // 与 SwipeableKeyButtonLandscape 同款，避免 offset 提示被键盘顶部裁掉。
-            val swipeHintCorner = LocalSwipeHintCorner.current
-            if (!(swipeUpKeyLabel ?: swipeText).isNullOrEmpty() && (swipeUpKeyLabel ?: swipeText) != badgeText) {
-                val keyLabel = (swipeUpKeyLabel ?: swipeText)!!
+            if (!upLabel.isNullOrEmpty() && upLabel != badgeText) {
+                val keyLabel = upLabel
                 // 含换行的多行键面提示（如双拼韵母助记 "ue\nve"）：完整按行渲染；
                 // 单行沿用 ≤4 字符截断，行为不变。角标模式的 1.sp 行高会把多行叠死，仅单行适用。
                 val hintLineCount = keyLabel.count { it == '\n' } + 1
@@ -1106,11 +1142,7 @@ fun SwipeableKeyButton(
                     lineHeight = if (swipeHintCorner && hintLineCount == 1) 1.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                     modifier = if (swipeHintCorner) Modifier
                         .align(Alignment.TopEnd)
-                        // 平板大键上标离角更远（贴角顶点太局促），手机横屏维持紧凑 2/4dp
-                        .padding(
-                            top = if (hintExtraScale > 1f) 5.dp else if (gboardStyle && keyCornerRadius >= 10.dp) 3.dp else 2.dp,
-                            end = if (hintExtraScale > 1f) 10.dp else if (gboardStyle) (keyCornerRadius / 2).coerceIn(4.dp, 8.dp) else 4.dp,
-                        )
+                        .cornerHintPadding(shift, hintExtraScale > 1f, gboardStyle, keyCornerRadius)
                     else Modifier.offset(y = -hintOffset),
                     fontFamily = keyLabelFontFamily
                 )
@@ -1470,7 +1502,7 @@ fun SwipeableIconKeyButton(
         )
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
             .fillMaxWidth()
@@ -1779,32 +1811,32 @@ fun SwipeableIconKeyButton(
             .keySemantics(a11yDescription, a11yState) { currentOnClick() },
         contentAlignment = Alignment.Center
     ) {
+        val hintCorner = LocalSwipeHintCorner.current
+        val hintExtraScale = LocalHintExtraScale.current
+        val hintSize = (9f * hintExtraScale).sp
+        val shift = if (hintCorner && !swipeText.isNullOrEmpty()) with(density) {
+            shortKeyHintShift(maxHeight.value, iconSize.value, hintSize.toDp().value,
+                if (hintExtraScale > 1f) 5f else 2f)
+        } else 0f
         Icon(
             painter = icon,
             contentDescription = null,
             tint = iconColor,
-            modifier = Modifier.size(iconSize)
+            modifier = Modifier.size(iconSize).offset(y = shift.dp)
         )
 
         if (!swipeText.isNullOrEmpty()) {
-            // 键矮场景（LocalSwipeHintCorner，手机横屏）：提示画右上角，避免 offset 提示被键盘顶部裁掉
-            val hintCorner = LocalSwipeHintCorner.current
-            // 平板（LocalHintExtraScale > 1）提示加大加深、离角更远，与字母键上标同规则
-            val hintExtraScale = LocalHintExtraScale.current
             Text(
                 text = swipeText,
                 color = iconColor.copy(alpha = if (hintExtraScale > 1f) 0.72f else 0.5f),
-                fontSize = (9f * hintExtraScale).sp,
+                fontSize = hintSize,
                 fontWeight = FontWeight.Normal,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 lineHeight = if (hintCorner) 1.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                 modifier = if (hintCorner) Modifier
                     .align(Alignment.TopEnd)
-                    .padding(
-                        top = if (hintExtraScale > 1f) 5.dp else if (gboardStyle && keyCornerRadius >= 10.dp) 3.dp else 2.dp,
-                        end = if (hintExtraScale > 1f) 10.dp else if (gboardStyle) (keyCornerRadius / 2).coerceIn(4.dp, 8.dp) else 4.dp,
-                    )
+                    .cornerHintPadding(shift, hintExtraScale > 1f, gboardStyle, keyCornerRadius)
                 else Modifier.offset(y = (-14).dp),
                 fontFamily = keyLabelFontFamily
             )
@@ -2225,9 +2257,13 @@ fun SwipeableKeyButtonLandscape(
             if (fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) fontSize.value else 14f
         ) * contentScale * labelScale
         val effectiveSwipeFontSize = swipeFontSize.value * hintScale
+        val keyLabel = swipeUpKeyLabel ?: swipeText
+        val shift = if (!keyLabel.isNullOrEmpty() && swipeDownKeyLabel.isNullOrEmpty()) with(density) {
+            shortKeyHintShift(maxHeight.value, effectiveFontSize.sp.toDp().value, effectiveSwipeFontSize.sp.toDp().value)
+        } else 0f
 
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().offset(y = shift.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -2242,7 +2278,6 @@ fun SwipeableKeyButtonLandscape(
             )
         }
 
-        val keyLabel = swipeUpKeyLabel ?: swipeText
         if (keyLabel != null) {
             Text(
                 text = keyLabel,
@@ -2254,7 +2289,7 @@ fun SwipeableKeyButtonLandscape(
                 lineHeight = (8f * hintScale).sp,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 2.dp, end = 4.dp)
+                    .padding(top = if (shift > 0f) 1.dp else 2.dp, end = 4.dp)
             )
         }
         if (swipeDownKeyLabel != null) {
