@@ -132,7 +132,7 @@ class VaultWorkspaceTest {
         icon("清空搜索").performClick()
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("工作"))
         shot("folders")
-        text("工作").performClick()
+        text("工作").assertIsDisplayed().performTouchInput { click() }
         compose.runOnIdle { assertEquals("f2", state.filter?.folderId) }
         text("Music Studio").assertIsDisplayed()
         icon("账户和锁定").performClick()
@@ -249,6 +249,71 @@ class VaultWorkspaceTest {
         }
     }
 
+    private fun openTrash() {
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("移入 Bitwarden 回收站"))
+        text("移入 Bitwarden 回收站").assertIsDisplayed().performClick()
+        text("移入回收站").assertIsDisplayed()
+    }
+
+    @Test fun cancelledTrashCannotAffectReopenedConfirmationOrEditorForSameEntry() {
+        present()
+        text("登录").performClick()
+        text("Aurora").performClick()
+        icon("编辑条目").performClick()
+        openTrash()
+        val old = compose.runOnIdle { requireNotNull(state.confirmation) }
+        text("继续编辑").performClick()
+        openTrash()
+        compose.runOnIdle {
+            val current = requireNotNull(state.confirmation)
+            state.dismiss(old)
+            assertNull(state.confirm(old, current.editor))
+            assertTrue(current === state.confirmation)
+            assertNull(trashed)
+        }
+        text("移入回收站").assertIsDisplayed()
+        text("继续编辑").performClick()
+        icon("返回").performClick()
+        text("放弃更改").performClick()
+        icon("编辑条目").performClick()
+        openTrash()
+        compose.runOnIdle {
+            val current = requireNotNull(state.confirmation)
+            assertNull(state.confirm(old, current.editor))
+            assertTrue(current === state.confirmation)
+            assertNull(trashed)
+            assertEquals(example.id, state.draft?.id)
+        }
+        text("移入回收站").performClick()
+        compose.runOnIdle { assertEquals(example, trashed) }
+    }
+
+    @Test fun cancelledTrashCannotRemoveAnotherEntryOrDismissItsConfirmation() {
+        present()
+        text("登录").performClick()
+        text("Aurora").performClick()
+        icon("编辑条目").performClick()
+        openTrash()
+        val stale = compose.runOnIdle { requireNotNull(state.confirmation) }
+        text("继续编辑").performClick()
+        icon("返回").performClick()
+        text("放弃更改").performClick()
+        icon("返回").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("青山阅读"))
+        text("青山阅读").performClick()
+        icon("编辑条目").performClick()
+        openTrash()
+        compose.runOnIdle {
+            val current = requireNotNull(state.confirmation)
+            assertNull(state.confirm(stale, current.editor))
+            assertTrue(current === state.confirmation)
+            assertNull(trashed)
+            assertEquals("b", state.draft?.id)
+        }
+        text("移入回收站").performClick()
+        compose.runOnIdle { assertEquals("b", trashed?.id) }
+    }
+
     @Test fun editorNeverWritesWithoutExplicitConfirmation() {
         present()
         text("登录").performClick()
@@ -262,7 +327,7 @@ class VaultWorkspaceTest {
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("保存到 Bitwarden"))
         text("保存到 Bitwarden").performClick()
         compose.runOnIdle { assertEquals(state.draft, saved) }
-        text("移入 Bitwarden 回收站").performScrollTo().performClick()
+        openTrash()
         text("继续编辑").performClick()
         assertNull(trashed)
         text("移入 Bitwarden 回收站").performClick()
@@ -310,7 +375,7 @@ class VaultWorkspaceTest {
         text("放弃更改").performClick()
         icon("返回").performClick()
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("工作"))
-        text("工作").performClick()
+        text("工作").assertIsDisplayed().performTouchInput { click() }
         icon("新增条目").performClick()
         compose.runOnIdle { assertEquals("f2", state.draft?.folderId); state.clear() }
         repeat(3) {
@@ -348,10 +413,14 @@ class VaultWorkspaceTest {
         val first = compose.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Password)).fetchSemanticsNode()
             .config[androidx.compose.ui.semantics.SemanticsProperties.Text].first().text
         assertEquals(20, first.length)
+        val stale = text("用于新增登录条目").performScrollTo()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         tab("密码库").performClick()
         tab("密码库").assertIsSelected()
+        compose.runOnIdle { stale(); assertNull(state.draft) }
         tab("生成器").performClick()
-        icon("显示随机密码").assertIsDisplayed()
+        icon("显示随机密码").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertNull(state.draft) }
         text("用于新增登录条目").performScrollTo().performClick()
         compose.runOnIdle { assertTrue(first == state.draft?.values?.get("password")) }
     }

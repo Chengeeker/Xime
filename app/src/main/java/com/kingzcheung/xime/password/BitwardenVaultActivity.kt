@@ -26,7 +26,33 @@ internal class VaultContents(
     val folders: Map<String, String>,
 )
 
+// 每次确认独立，取消后再打开同一条目也不能重用先前请求。
+internal class EditorConfirmation(val editor: Int, val id: String, val trash: Boolean, val uncertain: Boolean)
+
 internal class VaultEditorState : ViewModel() {
+    var confirmation by mutableStateOf<EditorConfirmation?>(null)
+        private set
+
+    fun requestConfirmation(editor: Int, trash: Boolean) {
+        val current = draft ?: return
+        if (confirmation == null && !busy && unlocked && !(trash && checkBeforeRetry)) {
+            confirmation = EditorConfirmation(editor, current.id, trash, checkBeforeRetry)
+        }
+    }
+
+    fun dismiss(request: EditorConfirmation) {
+        if (confirmation === request) confirmation = null
+    }
+
+    fun confirm(request: EditorConfirmation, editor: Int): BitwardenVaultEntry? {
+        if (confirmation !== request) return null
+        confirmation = null
+        return draft?.takeIf {
+            request.editor == editor && !busy && unlocked && it.id == request.id &&
+                checkBeforeRetry == request.uncertain
+        }
+    }
+
     var status by mutableStateOf(BitwardenVaultStatus())
     var contents by mutableStateOf<VaultContents?>(null)
     var draft by mutableStateOf<BitwardenVaultEntry?>(null)
@@ -44,6 +70,7 @@ internal class VaultEditorState : ViewModel() {
     private var foreground = false
 
     fun clear() {
+        confirmation = null
         generation++
         contents = null
         draft = null

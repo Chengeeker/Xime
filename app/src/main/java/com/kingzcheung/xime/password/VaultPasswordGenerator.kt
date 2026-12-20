@@ -15,7 +15,7 @@ import java.security.SecureRandom
 import kotlin.math.roundToInt
 
 @Composable
-internal fun VaultPasswordGenerator(enabled: Boolean, visible: Boolean, onUse: (String) -> Unit) {
+internal fun VaultPasswordGenerator(enabled: Boolean, visible: Boolean, onUse: (String) -> Boolean) {
     var length by remember { mutableIntStateOf(20) }
     var password by remember { mutableStateOf(generateVaultPassword(length)) }
     var revealed by remember(visible) { mutableStateOf(false) }
@@ -56,7 +56,9 @@ internal fun VaultPasswordGenerator(enabled: Boolean, visible: Boolean, onUse: (
             }
         }
         Button(
-            onClick = hapticAction { revealed = false; onUse(password); regenerate() },
+            onClick = hapticAction {
+                if (visible && enabled && onUse(password)) regenerate()
+            },
             modifier = Modifier.fillMaxWidth(),
             enabled = visible && enabled,
         ) { Text("用于新增登录条目") }

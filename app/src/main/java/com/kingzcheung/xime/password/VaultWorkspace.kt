@@ -248,7 +248,7 @@ internal fun VaultWorkspace(
 ) = key(state.generation) {
     var editSession by remember { mutableIntStateOf(0) }
     val editor = editSession
-    var confirmTrash by remember { mutableStateOf<Boolean?>(null) }
+    val pending = state.confirmation
     var previewReady by remember { mutableStateOf(state.tab == 0 && state.draft == null && state.viewingEntry == null) }
     var order by remember { mutableStateOf(VaultOrder.Favorite) }
     var unlockAttempt by remember { mutableIntStateOf(0) }
@@ -293,10 +293,15 @@ internal fun VaultWorkspace(
         if (next == state.tab && next == 0) { state.filter = null; state.query = "" }
         state.tab = next
     }
+    fun requestConfirmation(trash: Boolean) {
+        if (state.confirmation != null || state.draft == null || state.busy || !state.unlocked ||
+            generation != state.generation || editor != editSession || (trash && state.checkBeforeRetry)) return
+        state.requestConfirmation(editor, trash)
+    }
     fun back() {
         focus.clearFocus()
         when {
-            state.draft != null -> if (!state.busy) confirmTrash = false
+            state.draft != null -> requestConfirmation(trash = false)
             state.viewingEntry != null -> state.viewingEntry = null
             state.tab == 1 && state.codeQuery.isNotEmpty() -> state.codeQuery = ""
             state.tab != 0 -> select(0)
@@ -312,30 +317,35 @@ internal fun VaultWorkspace(
         state.message = ""
         state.viewingEntry = entry
     }
-    fun edit(entry: BitwardenVaultEntry) {
+    fun edit(entry: BitwardenVaultEntry): Boolean {
         if (!state.unlocked || state.busy || state.draft != null || generation != state.generation ||
-            tab != state.tab || detail !== state.viewingEntry) return
+            tab != state.tab || detail !== state.viewingEntry) return false
         focus.clearFocus()
         state.message = ""
         state.checkBeforeRetry = false
         editSession++
         state.draft = entry
+        return true
     }
     BackHandler { back() }
-    confirmTrash?.let { trash ->
-        if (draft != null) Confirmation(trash, state.checkBeforeRetry, onCancel = { confirmTrash = null }) {
-            confirmTrash = null
-            if (state.draft == null || state.busy || !state.unlocked || generation != state.generation) return@Confirmation
-            if (state.checkBeforeRetry) {
-                state.draft = null
-                state.viewingEntry = null
-                state.checkBeforeRetry = false
-                state.message = ""
-                state.tab = 0
-                onSync()
-            } else if (trash) onTrash(draft) else {
-                state.draft = null
-                state.message = ""
+    pending?.let { request ->
+        if (draft != null) key(request) {
+            DisposableEffect(Unit) { onDispose { state.dismiss(request) } }
+            Confirmation(request.trash, request.uncertain, onCancel = {
+                state.dismiss(request)
+            }) {
+                val latest = state.confirm(request, editSession) ?: return@Confirmation
+                if (request.uncertain) {
+                    state.draft = null
+                    state.viewingEntry = null
+                    state.checkBeforeRetry = false
+                    state.message = ""
+                    state.tab = 0
+                    onSync()
+                } else if (request.trash) onTrash(latest) else {
+                    state.draft = null
+                    state.message = ""
+                }
             }
         }
     }
@@ -390,15 +400,15 @@ internal fun VaultWorkspace(
                         }
                         VaultSheet(draft) { shown, visible ->
                             fun currentDraft() = state.draft?.takeIf {
-                                visible && !state.busy && !state.checkBeforeRetry && state.unlocked && state.generation == generation &&
+                                visible && state.confirmation == null && !state.busy && !state.checkBeforeRetry && state.unlocked && state.generation == generation &&
                                     editor == editSession && it.id == shown.id && it.type == shown.type
                             }
                             key(editor) {
                                 VaultEditor(shown, state.busy, state.message, state.checkBeforeRetry, body, visible,
                                     onChange = { update -> currentDraft()?.let { state.draft = update(it) } },
                                     onSave = { currentDraft()?.takeIf { it.title.isNotBlank() }?.let(onSave) },
-                                    onReview = { if (state.checkBeforeRetry && visible) confirmTrash = false },
-                                    onTrash = { if (currentDraft() != null) confirmTrash = true },
+                                    onReview = { if (state.checkBeforeRetry && visible) requestConfirmation(trash = false) },
+                                    onTrash = { if (currentDraft() != null) requestConfirmation(trash = true) },
                                 )
                             }
                         }
@@ -461,9 +471,8 @@ internal fun VaultWorkspace(
                                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = header + 12.dp, bottom = bottom + 16.dp)) {
                                             item {
                                                 VaultPasswordGenerator(active && !state.busy, page == tab && draft == null) { password ->
-                                                    if (state.tab == 2 && state.viewingEntry == null) {
+                                                    state.tab == 2 && state.viewingEntry == null &&
                                                         edit(BitwardenVaultEntry(values = mapOf("password" to password)))
-                                                    }
                                                 }
                                             }
                                         }
