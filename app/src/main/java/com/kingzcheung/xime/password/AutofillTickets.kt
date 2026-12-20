@@ -29,6 +29,8 @@ internal class AutofillTicket(
     val values: FormValues? = null,
     val issuedAt: Long = SystemClock.elapsedRealtime(),
 ) {
+    val canReopen get() = values == null
+
     fun valid(context: Context) =
         fresh(issuedAt, SystemClock.elapsedRealtime()) &&
             account.current(context) && (values == null || BitwardenAutofillService.saveEnabled(context))
@@ -71,8 +73,44 @@ internal class SingleUseStore<T : Any>(private val capacity: Int) {
     fun take(token: String): T? = pending.remove(token)
 }
 
+// 系统会缓存待认证的填充建议。只复用请求描述，绝不复用保存内容、认证结果或填写数据。
+internal class AutofillRequestStore(private val capacity: Int) {
+    private class Slot(val ticket: AutofillTicket, var busy: Boolean = false)
+    private val pending = linkedMapOf<String, Slot>()
+
+    @Synchronized
+    fun put(ticket: AutofillTicket): String {
+        if (pending.size >= capacity) pending.remove(pending.keys.first())
+        val token = UUID.randomUUID().toString()
+        pending[token] = Slot(ticket)
+        return token
+    }
+
+    @Synchronized
+    fun take(token: String, now: Long): AutofillTicket? {
+        val slot = pending[token] ?: return null
+        if (!AutofillTicket.fresh(slot.ticket.issuedAt, now)) {
+            pending.remove(token)
+            return null
+        }
+        if (slot.busy) return null
+        if (slot.ticket.canReopen) slot.busy = true else pending.remove(token)
+        return slot.ticket
+    }
+
+    @Synchronized
+    fun release(ticket: AutofillTicket) {
+        pending.values.firstOrNull { it.ticket === ticket }?.busy = false
+    }
+
+    @Synchronized
+    fun expire(token: String) {
+        pending.remove(token)
+    }
+}
+
 internal object AutofillTickets {
-    private val requests = SingleUseStore<AutofillTicket>(64)
+    private val requests = AutofillRequestStore(64)
     private val forms = SingleUseStore<AutofillForm>(64)
     private val handler = Handler(Looper.getMainLooper())
 
@@ -91,11 +129,11 @@ internal object AutofillTickets {
     fun issue(ticket: AutofillTicket): String {
         val token = requests.put(ticket)
         // 延时任务仅保留随机编号，不捕获填写内容。
-        handler.postDelayed({ requests.take(token) }, AutofillTicket.TTL)
+        handler.postDelayed({ requests.expire(token) }, AutofillTicket.TTL)
         return token
     }
 
-    fun take(token: String): AutofillTicket? = requests.take(token)?.takeIf {
-        AutofillTicket.fresh(it.issuedAt, SystemClock.elapsedRealtime())
-    }
+    fun take(token: String): AutofillTicket? = requests.take(token, SystemClock.elapsedRealtime())
+
+    fun release(ticket: AutofillTicket) = requests.release(ticket)
 }

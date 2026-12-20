@@ -212,7 +212,11 @@ internal fun Context.autofillIntent(token: String) =
 private fun Context.launchTicket(ticket: AutofillTicket): PendingIntent {
     val token = AutofillTickets.issue(ticket)
     val intent = autofillIntent(token)
-    val flags = if (ticket.values != null) PendingIntent.FLAG_IMMUTABLE
-        else if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-    return PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_ONE_SHOT or flags)
+    return PendingIntent.getActivity(this, 0, intent, ticket.launchFlags(Build.VERSION.SDK_INT))
+}
+
+internal fun AutofillTicket.launchFlags(sdk: Int): Int = when {
+    !canReopen -> PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+    sdk >= 31 -> PendingIntent.FLAG_MUTABLE
+    else -> 0
 }

@@ -45,11 +45,17 @@ internal object PasskeyOptions {
     private fun JsonObject.ids(name: String): Set<String> {
         val descriptors = this[name]?.jsonArray ?: return emptySet()
         require(descriptors.size <= 2048)
-        return descriptors.mapTo(mutableSetOf()) {
-            val descriptor = it.jsonObject
-            require(descriptor.field("type") == "public-key")
-            WebAuthnData.normalized(descriptor.field("id"), 1023)
+        val ids = mutableSetOf<String>()
+        for (element in descriptors) {
+            val descriptor = element.jsonObject
+            val type = descriptor.field("type")
+            val id = WebAuthnData.normalized(descriptor.field("id"), 1023)
+            if (type == "public-key") ids.add(id)
+            else require(name == "allowCredentials" && type.isNotBlank())
         }
+        // 非空的允许列表不能因过滤未知类型而变成无约束的可发现凭据查询。
+        require(descriptors.isEmpty() || ids.isNotEmpty())
+        return ids
     }
 
     private fun JsonObject.curve(): PasskeyCurve {

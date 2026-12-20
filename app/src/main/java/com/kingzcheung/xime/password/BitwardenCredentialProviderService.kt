@@ -200,7 +200,7 @@ internal object CredentialEntries {
                     for (item in entries) {
                         val ticket = CredentialTicket(CredentialAction.UseKey, status.email, status.serverUrl, source,
                             option.requestJson, item?.itemId, item?.info?.credentialId, item?.revision)
-                        val name = item?.info?.userName?.let(PasswordSavePolicy::masked) ?: "在 Xime 中选择通行密钥"
+                        val name = passkeySuggestion(item?.info?.userName, count)
                         val entry = PublicKeyCredentialEntry.Builder(context, name,
                             CredentialTickets.put(context, ticket), option)
                             .setDisplayName(key.rpId).setAutoSelectAllowed(false).build()
@@ -224,3 +224,11 @@ internal object CredentialEntries {
 // Reserve a picker for the rest of the accounts, even when another option is also requested.
 internal fun <T : Any> credentialRows(items: List<T>, limit: Int): List<T?> =
     if (items.size <= limit) items else items.take(limit - 1) + listOf<T?>(null)
+
+// AndroidX 会按 username 分组。用本次列表的序号区分掩码相同的账户。
+internal fun passkeySuggestion(username: String?, index: Int): String {
+    if (username == null) return "在 Xime 中选择通行密钥"
+    val label = "通行密钥 ${index + 1}"
+    val masked = PasswordSavePolicy.masked(username) ?: return label
+    return "$label · $masked"
+}

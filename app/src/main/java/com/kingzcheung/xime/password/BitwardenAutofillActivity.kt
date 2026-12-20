@@ -36,7 +36,10 @@ import kotlinx.coroutines.withContext
 internal class AutofillRequestState : ViewModel() {
     var ticket: AutofillTicket? = null
     val submission = AutofillSubmission()
-    override fun onCleared() { ticket = null }
+    override fun onCleared() {
+        ticket?.let(AutofillTickets::release)
+        ticket = null
+    }
 }
 
 class BitwardenAutofillActivity : ComponentActivity() {
