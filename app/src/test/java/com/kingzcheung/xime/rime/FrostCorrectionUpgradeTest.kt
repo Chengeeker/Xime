@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.AssetManager
 import com.kingzcheung.xime.settings.ManagedDictionaryPackPatch
+import com.kingzcheung.xime.settings.PersonalDictManager
 import java.io.File
 import java.security.MessageDigest
 import java.util.Properties
@@ -56,6 +57,18 @@ class FrostCorrectionUpgradeTest {
     @Test fun removeOnlyExactLegacyInjection() = upgrade(oldHash, block = managed)
     @Test fun preserveEditedInjection() = upgrade(oldHash, block = managed.replace("margin\": 1.0", "margin\": 1.5"))
 
+    @Test fun legacyCorrectionBesideManagedPhrasesAndSmartPacks() {
+        val dir = temp.newFolder()
+        val file = dir.resolve("rime_frost.custom.yaml")
+        PersonalDictManager.applyCustomPhraseTranslator(dir, "rime_frost", "rime_frost_custom_phrase")
+        val phrase = file.readText().removePrefix("patch:\n")
+        val packs = ManagedDictionaryPackPatch.merge("patch:\n", listOf("xime_pack_demo")).removePrefix("patch:\n")
+        upgrade(oldHash, block = managed, custom = phrase + packs, removeLegacy = true)
+        upgrade(oldHash, prefix = phrase, block = managed, custom = packs, removeLegacy = true)
+        upgrade(oldHash, prefix = phrase, block = managed, custom = packs + "  \"engine/translators\": [script_translator]\n")
+        upgrade(oldHash, prefix = phrase.replace("initial_quality: 99", "initial_quality: 55"), block = managed, custom = packs)
+    }
+
     @Test fun preserveManualTranslators() = upgrade(
         oldHash, block = managed, custom = "  \"engine/translators\": [script_translator]\n",
     )
@@ -67,6 +80,7 @@ class FrostCorrectionUpgradeTest {
     private fun upgrade(
         previous: String?, edited: Boolean = false, block: String = "",
         header: String = "patch:", empty: Boolean = false, custom: String? = null,
+        prefix: String = "", removeLegacy: Boolean = custom == null,
     ) {
         assertEquals("3.7.2 全拼模板不匹配", oldHash, hash(old))
         val root = temp.newFolder()
@@ -75,7 +89,7 @@ class FrostCorrectionUpgradeTest {
         val manifest = root.resolve("rime_frost_assets.properties")
         if (previous != null) manifest.writeText("$full=$previous\n")
         val original = if (edited) "$old# 用户保留\n" else old
-        val head = "# 自定义\n$header\n"
+        val head = "# 自定义\n$header\n$prefix"
         val tail = custom ?: if (empty) "  # 手写注释\n" else "  \"translator/packs/+\": [xime_pack_demo]\n\n  # 手写注释\n  \"menu/page_size\": 12\n"
         for (id in ids) {
             val name = "$id.schema.yaml"
@@ -116,7 +130,7 @@ class FrostCorrectionUpgradeTest {
             val name = "$id.schema.yaml"
             val changed = name == full && !edited
             assertEquals(if (name == full && edited) original else source.getValue(name), dir.resolve(name).readText())
-            val remove = custom == null && block == managed && header == "patch:" && !(name == full && edited)
+            val remove = removeLegacy && block == managed && header == "patch:" && !(name == full && edited)
             val actual = dir.resolve("$id.custom.yaml").readText()
             assertEquals(head + (if (remove) "" else block) + tail, actual)
             if (empty) {

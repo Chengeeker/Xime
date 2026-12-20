@@ -174,18 +174,19 @@ object PersonalDictManager {
         if (migrated != original) {
             SchemaCustomPatch.write(customFile, migrated)
         }
-        val body = buildString {
-            append("  \"engine/translators/+\":\n")
-            append("    - table_translator@custom_phrase\n")
-            append("  \"custom_phrase\":\n")
-            append("    dictionary: \"\"\n")
-            append("    user_dict: ").append(dictName).append('\n')
-            append("    db_class: stabledb\n")
-            append("    enable_completion: false\n")
-            append("    enable_sentence: false\n")
-            append("    initial_quality: 99\n")
-        }
-        SchemaCustomPatch.upsert(customFile, SchemaCustomPatch.CUSTOM_PHRASE, body)
+        SchemaCustomPatch.upsert(customFile, SchemaCustomPatch.CUSTOM_PHRASE, customPhrasePatchBody(dictName))
+    }
+
+    internal fun customPhrasePatchBody(dictName: String): String = buildString {
+        append("  \"engine/translators/+\":\n")
+        append("    - table_translator@custom_phrase\n")
+        append("  \"custom_phrase\":\n")
+        append("    dictionary: \"\"\n")
+        append("    user_dict: ").append(dictName).append('\n')
+        append("    db_class: stabledb\n")
+        append("    enable_completion: false\n")
+        append("    enable_sentence: false\n")
+        append("    initial_quality: 99\n")
     }
 
     /**

@@ -30,7 +30,7 @@ import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SmartDictionaryContent(onBack: () -> Unit) {
+fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
     val model: SmartDictionaryViewModel = viewModel()
     val state by model.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.load() }
@@ -48,6 +48,31 @@ fun SmartDictionaryContent(onBack: () -> Unit) {
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
             LazyColumn(Modifier.widthIn(max = 840.dp).fillMaxWidth(), contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (state.snapshot.needsSchema || state.snapshot.usingOtherSchema) item(key = "schema") {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (state.snapshot.needsSchema) "请先启用白霜方案" else "当前使用的是其他方案",
+                                style = MaterialTheme.typography.titleMedium)
+                            Text(when {
+                                state.snapshot.usingOtherSchema -> "已启用的词库只在白霜全拼、小鹤双拼和混输中提供候选。"
+                                state.snapshot.pending != null -> "词库变更已暂存。启用任一白霜方案后返回这里，输入法空闲时会自动部署。"
+                                else -> "选择白霜全拼、小鹤双拼或混输，即可使用专题词库和网络热词。"
+                            }, style = MaterialTheme.typography.bodyMedium)
+                            Button(enabled = !state.busy, onClick = hapticAction(onOpenSchemas)) { Text("选择白霜方案") }
+                        }
+                    }
+                }
+                if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (state.message.isNotBlank()) item {
+                    Text(state.message, color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                }
+                if (state.snapshot.pending != null && !state.snapshot.needsSchema) item {
+                    Card { Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("有待部署变更", style = MaterialTheme.typography.titleMedium)
+                        Text("输入结束后自动应用。也可以收起键盘后重试。")
+                        TextButton(enabled = !state.busy, onClick = model::apply) { Text("应用待处理变更") }
+                    } }
+                }
                 item {
                     Text("网络热词与云端词库", style = MaterialTheme.typography.titleLarge)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -70,7 +95,9 @@ fun SmartDictionaryContent(onBack: () -> Unit) {
                         TextButton(enabled = !state.busy && state.cloud.subscriptions.isNotEmpty(), onClick = model::checkUpdates) { Text("检查更新") }
                     }
                 }
-                if (state.cloud.error.isNotBlank()) item { Text(state.cloud.error, color = MaterialTheme.colorScheme.error) }
+                if (state.cloud.error.isNotBlank() && state.cloud.error != state.message) item {
+                    Text(state.cloud.error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                }
                 items(state.cloud.subscriptions, key = { "subscription:$it" }) { subscription ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(subscription, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -96,15 +123,6 @@ fun SmartDictionaryContent(onBack: () -> Unit) {
                         Button(enabled = !state.busy, onClick = { launcher.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }) { Text("从本地导入") }
                     }
                 }
-                if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if (state.message.isNotBlank()) item { Text(state.message, color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
-                if (state.snapshot.pending != null) item {
-                    Card { Column(Modifier.padding(16.dp)) {
-                        Text("有待部署变更", style = MaterialTheme.typography.titleMedium)
-                        Text("输入会话结束后自动应用。也可收起输入法后手动部署。")
-                        TextButton(enabled = !state.busy, onClick = model::apply) { Text("应用待处理变更") }
-                    } }
-                }
                 val packs = (state.snapshot.pending.orEmpty() + state.snapshot.installed).distinctBy { it.id }
                 if (packs.isEmpty()) item { Text("尚未安装专题词库。支持 TXT、TSV、Rime dict.yaml 和 ZIP；文本词条需带逐字空格拼音。") }
                 items(packs, key = { it.id }) { pack ->
@@ -122,12 +140,19 @@ fun SmartDictionaryContent(onBack: () -> Unit) {
                             Text("许可：${pack.license}", style = MaterialTheme.typography.bodySmall)
                             Text(when {
                                 removing -> "等待卸载；完成部署前仍保留当前词库"
+                                state.snapshot.needsSchema && (changing || pack.enabled) -> "等待启用白霜方案"
                                 changing -> if (installed == null) "已暂存，等待编译" else "等待部署；当前仍使用 ${installed.version}"
-                                pack.enabled -> "已编译并启用"
+                                pack.id in state.snapshot.needsRepair -> "编译结果或方案挂载缺失，可从本机重建"
+                                pack.enabled -> "已在白霜方案中启用"
                                 else -> "已停用"
                             }, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (pack.sourceUrl.isNotBlank()) Text("订阅：${pack.sourceUrl}", style = MaterialTheme.typography.bodySmall)
-                            TextButton(enabled = !state.busy && !removing, onClick = { uninstallId = pack.id }) { Text("卸载") }
+                            Row {
+                                if (pack.id in state.snapshot.needsRepair && !changing) {
+                                    TextButton(enabled = !state.busy, onClick = { model.toggle(pack.id, true) }) { Text("重新部署") }
+                                }
+                                TextButton(enabled = !state.busy && !removing, onClick = { uninstallId = pack.id }) { Text("卸载") }
+                            }
                         }
                     }
                 }
@@ -155,22 +180,36 @@ fun SmartDictionaryContent(onBack: () -> Unit) {
         val installation = state.snapshot.catalogState(entry)
         AlertDialog(onDismissRequest = { detail = null }, title = { Text(entry.name) }, text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("版本：${entry.version}\n词条：${entry.entryCount}\n下载：${entry.size / 1024.0} KiB\n许可：${entry.license}")
+                Text("版本：${entry.version}\n词条：${entry.entryCount}\n下载：${(entry.size + 1023) / 1024} KiB\n许可：${entry.license}")
                 Text(entry.sources, style = MaterialTheme.typography.bodySmall)
                 Text(catalogInstallationText(installation))
                 Text("发布者签名：未验证。安装会校验 SHA-256，并在本机编译源词典。", style = MaterialTheme.typography.bodySmall)
             }
         }, confirmButton = {
-            TextButton(enabled = !state.busy && installation != CatalogInstallationState.ENABLED && installation != CatalogInstallationState.WAITING_DEPLOYMENT,
+            TextButton(enabled = !state.busy && installation !in setOf(
+                CatalogInstallationState.ENABLED, CatalogInstallationState.WAITING_DEPLOYMENT,
+                CatalogInstallationState.HASH_CONFLICT, CatalogInstallationState.OTHER_SOURCE,
+            ),
                 onClick = {
                     detail = null
-                    if (installation == CatalogInstallationState.DISABLED) model.toggle(entry.id, true) else model.installCloud(entry)
+                    when (installation) {
+                        CatalogInstallationState.NEEDS_SCHEMA -> onOpenSchemas()
+                        CatalogInstallationState.NEEDS_REPAIR, CatalogInstallationState.DISABLED -> model.toggle(entry.id, true)
+                        CatalogInstallationState.AVAILABLE, CatalogInstallationState.UPDATE_AVAILABLE,
+                        CatalogInstallationState.ROLLED_BACK -> model.installCloud(entry)
+                        else -> Unit
+                    }
                 }) {
                 Text(when (installation) {
                     CatalogInstallationState.AVAILABLE -> "校验并安装"
                     CatalogInstallationState.UPDATE_AVAILABLE -> "校验并更新"
+                    CatalogInstallationState.ROLLED_BACK -> "手动装回此版"
+                    CatalogInstallationState.HASH_CONFLICT -> "已阻止安装"
+                    CatalogInstallationState.OTHER_SOURCE -> "来自其他订阅"
                     CatalogInstallationState.WAITING_DEPLOYMENT -> "等待部署"
-                    CatalogInstallationState.ENABLED -> "已编译并启用"
+                    CatalogInstallationState.NEEDS_SCHEMA -> "选择白霜方案"
+                    CatalogInstallationState.NEEDS_REPAIR -> "重新部署"
+                    CatalogInstallationState.ENABLED -> "已在白霜中启用"
                     CatalogInstallationState.DISABLED -> "启用词库"
                 })
             }
@@ -203,7 +242,12 @@ private fun dictionaryTime(timestamp: Long): String = if (timestamp <= 0) "尚�
 private fun catalogInstallationText(state: CatalogInstallationState): String = when (state) {
     CatalogInstallationState.AVAILABLE -> "尚未安装"
     CatalogInstallationState.UPDATE_AVAILABLE -> "可更新为此版本"
+    CatalogInstallationState.ROLLED_BACK -> "已回退，自动更新会跳过此版本。下个新版本仍会自动更新。"
+    CatalogInstallationState.HASH_CONFLICT -> "同一版本的校验值已变化，已阻止安装。请等待发布者提供新版本。"
+    CatalogInstallationState.OTHER_SOURCE -> "其他订阅已安装同名词库。切换来源前，请先卸载原词库。"
     CatalogInstallationState.WAITING_DEPLOYMENT -> "有待部署变更，尚未生效；收起键盘后自动应用"
-    CatalogInstallationState.ENABLED -> "已编译并启用"
+    CatalogInstallationState.NEEDS_SCHEMA -> "等待启用白霜方案"
+    CatalogInstallationState.NEEDS_REPAIR -> "未完整部署，可从本机重建"
+    CatalogInstallationState.ENABLED -> "已在白霜方案中启用"
     CatalogInstallationState.DISABLED -> "已安装，当前停用"
 }

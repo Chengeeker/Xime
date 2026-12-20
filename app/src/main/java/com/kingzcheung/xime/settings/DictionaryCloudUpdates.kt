@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.net.ProxySelector
@@ -21,7 +22,15 @@ import java.util.concurrent.TimeUnit
 data class DictionaryCloudState(
     val subscriptions: List<String>, val automatic: Boolean, val frequencyHours: Long,
     val catalog: List<CloudDictionary>, val lastCheck: Long, val error: String,
-)
+    val lastAttempt: Long = 0,
+) {
+    internal fun shouldRefreshOnOpen(now: Long): Boolean {
+        if (subscriptions.isEmpty()) return false
+        if (lastAttempt > 0 && error.isNotEmpty() && now - lastAttempt in 0 until TimeUnit.MINUTES.toMillis(15)) return false
+        return lastCheck <= 0 || now < lastCheck || now - lastCheck >= TimeUnit.HOURS.toMillis(6) ||
+            subscriptions.any { url -> catalog.none { it.manifestUrl == url } }
+    }
+}
 
 object DictionaryCloudUpdates {
     private const val WORK = "xime-dictionary-updates"
@@ -72,7 +81,7 @@ object DictionaryCloudUpdates {
         }
         val prefs = prefs(context)
         DictionaryCloudState(urls, prefs.getBoolean("automatic", false), prefs.getLong("hours", 24), catalog,
-            prefs.getLong("lastCheck", 0), prefs.getString("error", "").orEmpty())
+            prefs.getLong("lastCheck", 0), prefs.getString("error", "").orEmpty(), prefs.getLong("lastAttempt", 0))
     }
 
     suspend fun subscribe(context: Context, rawUrl: String) = withContext(Dispatchers.IO) {
@@ -83,22 +92,27 @@ object DictionaryCloudUpdates {
             val bytes = fetch(url, DictionaryCatalog.MAX_MANIFEST)
             DictionaryCatalog.parse(bytes, url)
             cacheFile(context, url).also { it.parentFile?.mkdirs() }.writeBytes(bytes)
-            prefs(context).edit().putString("subscriptions", JSONArray(list).toString()).apply()
+            check(prefs(context).edit().putString("subscriptions", JSONArray(list).toString()).remove("error").commit()) {
+                "无法保存词库订阅"
+            }
             schedule(context)
         }
     }
 
     suspend fun unsubscribe(context: Context, url: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            prefs(context).edit().putString("subscriptions", JSONArray(subscriptions(context).filterNot { it == url }).toString()).apply()
+            check(prefs(context).edit().putString("subscriptions", JSONArray(subscriptions(context).filterNot { it == url }).toString())
+                .remove("error").commit()) { "无法保存词库订阅" }
             cacheFile(context, url).delete()
             schedule(context)
         }
     }
 
-    fun configure(context: Context, automatic: Boolean, hours: Long) {
+    suspend fun configure(context: Context, automatic: Boolean, hours: Long) = withContext(Dispatchers.IO) {
         require(hours in setOf(6L, 24L, 168L))
-        prefs(context).edit().putBoolean("automatic", automatic).putLong("hours", hours).apply()
+        check(prefs(context).edit().putBoolean("automatic", automatic).putLong("hours", hours).commit()) {
+            "无法保存自动更新设置"
+        }
         schedule(context)
     }
 
@@ -113,8 +127,9 @@ object DictionaryCloudUpdates {
         work.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
-    suspend fun check(context: Context, installUpdates: Boolean = false): Int = withContext(Dispatchers.IO) {
+    suspend fun check(context: Context, installUpdates: Boolean = false, onOpen: Boolean = false): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
+            if (onOpen && !state(context).shouldRefreshOnOpen(System.currentTimeMillis())) return@withLock 0
             try {
                 val urls = subscriptions(context)
                 require(urls.isNotEmpty()) { "请先添加 HTTPS 词库目录订阅" }
@@ -129,28 +144,50 @@ object DictionaryCloudUpdates {
                     val installed = snapshot.pending ?: snapshot.installed
                     for (entry in catalog) {
                         val current = installed.find { it.id == entry.id && it.sourceUrl == url } ?: continue
-                        if (DictionaryCatalog.needsUpdate(entry, current)) {
+                        if (DictionaryCatalog.needsUpdate(entry, current, automatic = installUpdates)) {
                             changes++
                             if (installUpdates && downloaded < 4 && downloadBytes + entry.size <= 24L * 1024 * 1024) {
-                                downloadAndStage(context, entry)
+                                if (!prefs(context).getBoolean("automatic", false)) return@withLock 0
+                                downloadAndStage(context, entry, current, automatic = true)
                                 downloaded++
                                 downloadBytes += entry.size
                             }
                         }
                     }
                 }
-                if (installUpdates && changes > 0) DictionaryPackManager.applyPending(context)
-                prefs(context).edit().putLong("lastCheck", System.currentTimeMillis()).remove("error").apply()
+                // 上次可能已下载，但因输入中或后续订阅失败而未部署。
+                if (installUpdates && prefs(context).getBoolean("automatic", false)) DictionaryPackManager.applyPending(context)
+                check(prefs(context).edit().putLong("lastCheck", System.currentTimeMillis()).remove("error").remove("lastAttempt").commit()) {
+                    "无法保存上次检查时间"
+                }
                 changes
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
-                prefs(context).edit().putString("error", failure.message ?: "网络检查失败").apply()
+                val message = if (failure is IOException) "暂时无法获取目录，请检查网络。已安装的词库仍可离线使用。"
+                    else failure.message ?: "词库检查失败"
+                prefs(context).edit().putLong("lastAttempt", System.currentTimeMillis()).putString("error", message).commit()
+                if (failure is IOException) throw IOException(message, failure)
                 throw failure
             }
         }
     }
 
     suspend fun install(context: Context, entry: CloudDictionary): String = withContext(Dispatchers.IO) {
-        mutex.withLock { downloadAndStage(context, entry); DictionaryPackManager.applyPending(context) }
+        mutex.withLock {
+            require(entry.manifestUrl in subscriptions(context)) { "词库订阅已移除，请重新添加后再安装" }
+            val snapshot = DictionaryPackManager.snapshot(context)
+            val current = (snapshot.pending ?: snapshot.installed).find { it.id == entry.id }
+            require(!snapshot.hasPendingChange(entry.id)) { "此词库已有待部署变更，请稍后再试" }
+            require(current == null || current.sourceUrl.isBlank() || current.sourceUrl == entry.manifestUrl) {
+                "另一订阅已安装同名词库，请先卸载后再切换来源"
+            }
+            if (current?.sourceUrl == entry.manifestUrl && !DictionaryCatalog.needsUpdate(entry, current)) {
+                return@withLock "已安装此版本"
+            }
+            downloadAndStage(context, entry, current, automatic = false)
+            DictionaryPackManager.applyPending(context)
+        }
     }
 
     suspend fun previewDirect(url: String, hash: String): DictionaryPackPreview = withContext(Dispatchers.IO) {
@@ -160,13 +197,16 @@ object DictionaryCloudUpdates {
         DictionaryPackFormat.parse(bytes, "url-${hash.take(16)}.zip")
     }
 
-    private suspend fun downloadAndStage(context: Context, entry: CloudDictionary) {
-        val current = DictionaryPackManager.snapshot(context).let { (it.pending ?: it.installed).find { pack -> pack.id == entry.id } }
-        require(current == null || current.sourceUrl.isBlank() || current.sourceUrl == entry.manifestUrl) { "另一订阅已安装同名词库，请先卸载后再切换来源" }
+    private suspend fun downloadAndStage(
+        context: Context, entry: CloudDictionary, expected: InstalledDictionaryPack?, automatic: Boolean,
+    ) {
         val bytes = fetch(entry.url, DictionaryPackFormat.MAX_DOWNLOAD)
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val preview = DictionaryCatalog.verify(entry, bytes)
-        DictionaryPackManager.stage(context, preview, entry.manifestUrl)
+        if (automatic && !prefs(context).getBoolean("automatic", false)) {
+            throw kotlinx.coroutines.CancellationException("已关闭自动更新")
+        }
+        DictionaryPackManager.stageDownload(context, preview, entry.manifestUrl, expected)
     }
 
     private fun cacheFile(context: Context, url: String) = File(context.cacheDir, "dictionary-catalog/${DictionaryPackFormat.sha256(url.toByteArray())}.json")

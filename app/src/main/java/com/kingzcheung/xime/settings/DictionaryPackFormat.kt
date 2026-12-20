@@ -59,6 +59,9 @@ object DictionaryPackFormat {
         return JSONObject(text)
     }
     private val safeId = Regex("[a-z][a-z0-9_-]{0,63}")
+    private val whitespace = Regex("\\s+")
+    private val tone = Regex("[1-5]$")
+    private val syllable = Regex("[a-z]{1,8}")
 
     fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it) }
@@ -75,8 +78,13 @@ object DictionaryPackFormat {
         return out.toByteArray()
     }
 
-    fun parse(bytes: ByteArray, fileName: String): DictionaryPackPreview {
-        require(bytes.size <= MAX_DOWNLOAD) { "词库文件过大" }
+    fun parse(bytes: ByteArray, fileName: String): DictionaryPackPreview = parse(bytes, fileName, MAX_DOWNLOAD)
+
+    internal fun parseStoredSource(bytes: ByteArray, fileName: String): DictionaryPackPreview =
+        parse(bytes, fileName, MAX_EXPANDED)
+
+    private fun parse(bytes: ByteArray, fileName: String, limit: Int): DictionaryPackPreview {
+        require(bytes.size <= limit) { "词库文件过大" }
         val sources = mutableListOf<Pair<String, ByteArray>>()
         var metadata: JSONObject? = null
         val notices = linkedMapOf<String, String>()
@@ -146,20 +154,21 @@ object DictionaryPackFormat {
                     listOf(listOf("text", "code", "weight"), listOf("text", "code"))) { "$path 的 columns 必须为 text, code[, weight]" }
                 offset = end + 1
             }
-            for ((index, raw) in lines.withIndex().drop(offset)) {
-                val line = raw.trim()
+            for (index in offset until lines.size) {
+                val line = lines[index].trim()
                 if (line.isEmpty() || line.startsWith('#')) continue
                 val parts = line.split('\t').map(String::trim).let {
-                    if (it.size == 1) line.split(Regex("\\s+"), limit = 2) else it
+                    if (it.size == 1) line.split(whitespace, limit = 2) else it
                 }
-                if (index == offset && parts.first().lowercase() in setOf("phrase", "text", "词条", "词语")) continue
+                if (index == offset && parts.first().lowercase() in setOf("phrase", "text", "词条", "词语") &&
+                    parts.getOrNull(1)?.lowercase() in setOf("code", "pinyin", "拼音", "编码")) continue
                 val word = Normalizer.normalize(parts.first(), Normalizer.Form.NFC)
                 val pinyin = parts.getOrNull(1)?.lowercase()?.replace("ü", "v")?.replace("u:", "v")
-                    ?.split(Regex("\\s+"))?.map { it.replace(Regex("[1-5]$"), "") }.orEmpty()
+                    ?.split(whitespace)?.map { it.replace(tone, "") }.orEmpty()
                 val weight = parts.getOrNull(2)?.takeIf(String::isNotBlank)?.toIntOrNull() ?: 100
                 val hanCount = word.codePoints().count().toInt()
                 val valid = hanCount in 1..64 && word.codePoints().allMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN } &&
-                    pinyin.size == hanCount && pinyin.all { it.matches(Regex("[a-zv]{1,8}")) } &&
+                    pinyin.size == hanCount && pinyin.all(syllable::matches) &&
                     weight in 1..1_000_000_000 && (parts.getOrNull(2).isNullOrBlank() || parts[2].toIntOrNull() != null)
                 if (!valid) {
                     invalid++

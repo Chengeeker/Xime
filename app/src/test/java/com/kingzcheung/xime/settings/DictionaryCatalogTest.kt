@@ -20,6 +20,47 @@ class DictionaryCatalogTest {
         assertEquals(CatalogInstallationState.UPDATE_AVAILABLE, snapshot(listOf(pack.copy(version = "old"))).catalogState(entry))
         assertEquals(CatalogInstallationState.WAITING_DEPLOYMENT, snapshot(listOf(pack), emptyList()).catalogState(entry))
         assertEquals(CatalogInstallationState.ENABLED, snapshot(listOf(pack), listOf(pack, pack.copy(id = "other"))).catalogState(entry))
+        val inactive = snapshot(listOf(pack)).copy(enabledFrostSchemas = emptyList(), currentSchema = "wubi86")
+        assertEquals(CatalogInstallationState.NEEDS_SCHEMA, inactive.catalogState(entry))
+        assertEquals(CatalogInstallationState.NEEDS_SCHEMA, inactive.copy(installed = emptyList(), pending = listOf(pack)).catalogState(entry))
+        val other = inactive.copy(enabledFrostSchemas = listOf("rime_frost"))
+        assertTrue(other.usingOtherSchema)
+        assertFalse(other.copy(currentSchema = "rime_frost").usingOtherSchema)
+        assertEquals(CatalogInstallationState.NEEDS_REPAIR, other.copy(needsRepair = setOf(pack.id)).catalogState(entry))
+        assertEquals(CatalogInstallationState.DISABLED, inactive.copy(installed = listOf(pack.copy(enabled = false))).catalogState(entry))
+    }
+
+    @Test fun onlyAutomaticUpdatesSkipTheExactVersionRolledBackByTheUser() {
+        val entry = DictionaryCatalog.parse(manifest(), manifestUrl).single()
+        val pack = InstalledDictionaryPack(entry.id, entry.name, "old", true, "a".repeat(64), entry.entryCount,
+            sourceUrl = manifestUrl, skippedVersion = entry.version, skippedHash = entry.sha256)
+        val snapshot = DictionaryPackSnapshot(listOf(pack), null, emptyList(), true)
+        assertEquals(CatalogInstallationState.ROLLED_BACK, snapshot.catalogState(entry))
+        assertFalse(DictionaryCatalog.needsUpdate(entry, pack, automatic = true))
+        assertTrue(DictionaryCatalog.needsUpdate(entry, pack))
+        assertTrue(DictionaryCatalog.needsUpdate(entry.copy(version = "next"), pack, automatic = true))
+        val changed = entry.copy(sha256 = "b".repeat(64))
+        fails { DictionaryCatalog.needsUpdate(changed, pack, automatic = true) }
+        fails { DictionaryCatalog.needsUpdate(changed, pack) }
+        assertEquals(CatalogInstallationState.HASH_CONFLICT, snapshot.catalogState(changed))
+        assertEquals(CatalogInstallationState.OTHER_SOURCE, snapshot.catalogState(entry.copy(manifestUrl = "https://other.example")))
+        val installed = pack.copy(skippedVersion = "", version = entry.version, packageHash = entry.sha256)
+        assertEquals(CatalogInstallationState.HASH_CONFLICT, snapshot.copy(installed = listOf(installed)).catalogState(changed))
+    }
+
+    @Test fun openingUsesFreshCompleteCatalogWithoutBlockingExplicitChecks() {
+        val entry = DictionaryCatalog.parse(manifest(), manifestUrl).single()
+        val cached = DictionaryCloudState(listOf(manifestUrl), false, 24, listOf(entry), 100, "")
+        assertFalse(cached.shouldRefreshOnOpen(101))
+        assertTrue(cached.shouldRefreshOnOpen(100 + 6 * 3_600_000))
+        assertTrue(cached.shouldRefreshOnOpen(99))
+        assertTrue(cached.copy(catalog = emptyList()).shouldRefreshOnOpen(101))
+        assertTrue(cached.copy(subscriptions = listOf(manifestUrl, "https://other.example")).shouldRefreshOnOpen(101))
+        assertFalse(cached.copy(subscriptions = emptyList(), lastCheck = 0).shouldRefreshOnOpen(101))
+        val failed = cached.copy(lastCheck = 0, lastAttempt = 100, error = "网络不可用")
+        assertFalse(failed.shouldRefreshOnOpen(101))
+        assertTrue(failed.shouldRefreshOnOpen(100 + 15 * 60_000))
+        assertTrue(failed.shouldRefreshOnOpen(99))
     }
 
     @Test fun localImportNeedsAnExplicitCloudInstallationBeforeAutomaticUpdates() {

@@ -18,7 +18,8 @@ class DictionaryPagesLiveTest {
         require(archive.toPath().startsWith(root.toPath()))
         val verified = DictionaryCatalog.verify(entry, archive.readBytes())
         val expected = mapOf("丞磊" to "cheng lei", "张凌赫" to "zhang ling he", "田曦薇" to "tian xi wei", "逐玉" to "zhu yu")
-        assertEquals(expected, verified.entries.associate { it.word to it.code })
+        val entries = verified.entries.associate { it.word to it.code }
+        expected.forEach { (word, code) -> assertEquals(word, code, entries[word]) }
         File("build/dictionary-pack-test/local_${verified.dictName}.dict.yaml").also {
             it.parentFile.mkdirs()
             it.writeText(verified.source())

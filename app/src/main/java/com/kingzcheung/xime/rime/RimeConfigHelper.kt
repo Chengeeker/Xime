@@ -4,7 +4,9 @@ import com.kingzcheung.xime.util.FileLogger
 import android.content.Context
 import android.util.Log
 import com.kingzcheung.xime.settings.PersonalDictManager
+import com.kingzcheung.xime.settings.DictionaryPackManager
 import com.kingzcheung.xime.settings.SchemaConfigHelper
+import com.kingzcheung.xime.settings.SchemaCustomPatch
 import com.kingzcheung.xime.settings.FuzzyPinyinManager
 import com.kingzcheung.xime.settings.MarketVersionStore
 import com.kingzcheung.xime.settings.SchemaManager
@@ -39,7 +41,7 @@ object RimeConfigHelper {
 
     private const val ASSETS_RIME_DIR = "rime"
     private const val ASSETS_RIME_FROST_DIR = "rime-frost"
-    internal const val RIME_FROST_BUNDLE_REVISION = "f1bc68b308adcca916c51bcaad25a267876e6efe-cn-en-1-mix-2-corr-1"
+    internal const val RIME_FROST_BUNDLE_REVISION = "f1bc68b308adcca916c51bcaad25a267876e6efe-cn-en-1-mix-2-corr-2"
     // 旧备份不包含资源清单。仅识别已发包的原版全拼文件。
     private val oldFullPinyinHashes = setOf(
         "d3f6192e3199f75463369603c521dde9c086aa9837f8056df3ffd3cda1cb07f6",
@@ -174,15 +176,20 @@ object RimeConfigHelper {
               "correction_translator/dictionary": rime_frost
               # <<< xime:correction
         """.trimIndent().prependIndent("  ") + "\n"
-        val start = text.indexOf(block)
+        // 个人短语也会在 patch 头部追加翻译器。仅在识别时忽略原样生成的块，写回保留全部短语。
+        val phrase = SchemaCustomPatch.replaceBlock(
+            "", SchemaCustomPatch.CUSTOM_PHRASE, PersonalDictManager.customPhrasePatchBody("rime_frost_custom_phrase"),
+        ).removePrefix("patch:\n")
+        val inspected = text.replaceFirst(phrase, "")
+        val start = inspected.indexOf(block)
         val header = start - "patch:\n".length
-        if (header < 0 || !text.startsWith("patch:\n", header) ||
-            (header > 0 && text[header - 1] != '\n') || start != text.lastIndexOf(block)
+        if (header < 0 || !inspected.startsWith("patch:\n", header) ||
+            (header > 0 && inspected[header - 1] != '\n') || start != inspected.lastIndexOf(block)
         ) return
-        val tail = text.substring(start + block.length)
+        val tail = inspected.substring(start + block.length)
         // 用户手动接管了翻译器列表时保留原补丁。空 patch 也保留块式，便于继续挂载词库。
         if (tail.contains("translators") || tail.contains("engine:")) return
-        val next = text.substring(0, start) + tail
+        val next = text.replaceFirst(block, "")
         writeFrostFileAtomically(rimeDir, "$id.schema.yaml", file) { it.write(next.toByteArray()) }
     }
 
@@ -231,11 +238,15 @@ object RimeConfigHelper {
     /** 部署互斥：Application 预初始化与输入法服务初始化可能并发触发部署，串行化避免重复/并发全量编译。 */
     private val deploymentLock = Any()
 
+    internal fun <T> withDeploymentLock(action: () -> T): T = synchronized(deploymentLock, action)
+
     /** 冷启动自检（fullCheck=false）每进程只跑一次；用户主动部署不受此限。 */
     @Volatile
-    private var startupCheckDone = false
+    internal var startupCheckDone = false
+        private set
     
     suspend fun initializeRimeDataAsync(context: Context): Pair<String, String> {
+        DictionaryPackManager.recoverBeforeInitialization(context)
         val rimeDir = File(context.filesDir, "rime")
         
         // 迁移旧目录结构 (rime/shared/ + rime/user/) → 单一 rime/ 目录
@@ -303,6 +314,8 @@ object RimeConfigHelper {
 
             // 补丁文件坏档会让 librime 静默丢弃整份 patch，先修复再部署。
             val customRepaired = repairBrokenCustomYaml(SchemeFiles.rimeDir(context))
+            val packsRepaired = (!startupCheckDone || fullCheck || customRepaired > 0 || restored > 0) &&
+                DictionaryPackManager.reconcileBeforeDeployment(context)
 
             // 部署中断留下的半成品产物 mtime 比源文件新，维护会当作“已是最新”跳过，
             // 必须先删掉才会重编。
@@ -310,11 +323,11 @@ object RimeConfigHelper {
             val missing = missingCompiledSchemas(context)
             // 冷启动自检每进程一次；有缺失产物/补回基础文件/删过半成品时必须重跑
             if (!fullCheck && startupCheckDone && missing.isEmpty() &&
-                !brokenRemoved && restored == 0 && customRepaired == 0
+                !brokenRemoved && restored == 0 && customRepaired == 0 && !packsRepaired
             ) {
                 return true
             }
-            val needFull = fullCheck || restored > 0 || brokenRemoved ||
+            val needFull = fullCheck || restored > 0 || brokenRemoved || packsRepaired ||
                 missing.isNotEmpty() || customRepaired > 0
             Log.i(
                 TAG,
@@ -346,6 +359,7 @@ object RimeConfigHelper {
                 return false
             }
             startupCheckDone = true
+            DictionaryPackManager.onSchemasDeployed()
             return deployed
         }
     }
@@ -467,6 +481,7 @@ object RimeConfigHelper {
         }
     
     fun initializeRimeData(context: Context): Pair<String, String> {
+        DictionaryPackManager.recoverBeforeInitialization(context)
         val rimeDir = SchemeFiles.rimeDir(context)
 
         // 上次安装若在解压阶段被打断（EXTRACTING），先按压缩包重来一次，再读写 rime。

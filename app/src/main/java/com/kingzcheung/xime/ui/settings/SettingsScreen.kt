@@ -267,7 +267,10 @@ fun SettingsScreen(
             UserDictContent(onBack = { navController.popBackStack() })
         }
         composable(SettingsRoutes.DictionaryPacks) {
-            SmartDictionaryContent(onBack = { navController.popBackStack() })
+            SmartDictionaryContent(
+                onBack = { navController.popBackStack() },
+                onOpenSchemas = { navController.navigate(SettingsRoutes.Schema) },
+            )
         }
         composable(SettingsRoutes.DictionaryCustomPhrase) {
             CustomPhraseSettingsContent(onBack = { navController.popBackStack() })

@@ -1,7 +1,10 @@
 package com.kingzcheung.xime.settings
 
 import com.charleskorn.kaml.YamlMap
+import com.charleskorn.kaml.YamlNode
 import com.charleskorn.kaml.YamlScalar
+import com.kingzcheung.xime.dictionary.ImportedDictManager
+import com.kingzcheung.xime.dictionary.SyllableForms
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -11,24 +14,30 @@ import java.nio.file.StandardCopyOption
 data class InstalledDictionaryPack(
     val id: String, val name: String, val version: String, val enabled: Boolean,
     val hash: String, val entryCount: Int, val sourceUrl: String = "", val license: String = "未声明", val noticeHash: String = "", val packageHash: String = "",
+    val skippedVersion: String = "", val skippedHash: String = "",
 ) {
     val dictName: String get() = "xime_pack_$id"
     internal fun json(): JSONObject = JSONObject().put("id", id).put("name", name)
         .put("version", version).put("enabled", enabled).put("hash", hash)
         .put("entryCount", entryCount).put("sourceUrl", sourceUrl).put("license", license).put("noticeHash", noticeHash).put("packageHash", packageHash)
+        .put("skippedVersion", skippedVersion).put("skippedHash", skippedHash)
 
     companion object {
         internal fun from(json: JSONObject) = InstalledDictionaryPack(json.getString("id"), json.getString("name"),
             json.getString("version"), json.getBoolean("enabled"), json.getString("hash"),
-            json.getInt("entryCount"), json.optString("sourceUrl", ""), json.optString("license", "未声明"), json.optString("noticeHash", ""), json.optString("packageHash", ""))
+            json.getInt("entryCount"), json.optString("sourceUrl", ""), json.optString("license", "未声明"), json.optString("noticeHash", ""), json.optString("packageHash", ""),
+            json.optString("skippedVersion", ""), json.optString("skippedHash", ""))
     }
 }
+
+internal class DictionaryDeploymentDeferred : Exception()
 
 /** 只管理 xime_pack_* 源词典、Frost custom 补丁及相应部署产物，永不访问 UserDB。 */
 internal class DictionaryPackStore(private val root: File, private val rime: File) {
     private val stateFile = File(root, "installed.json")
     private val pendingFile = File(root, "pending.json")
     private val transaction = File(root, "transaction")
+    private val journal = File(transaction, "journal.json")
     private val previous = File(root, "previous")
 
     fun installed(): List<InstalledDictionaryPack> = packs(read(stateFile))
@@ -38,6 +47,13 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
     }.orEmpty()
     fun canRollback(): Boolean = File(previous, "state.json").exists()
     fun lastSuccess(): Long = read(stateFile).optLong("lastSuccess", 0)
+
+    // 下载时不持有部署锁。重新进入词库互斥区后，尊重下载期间的卸载、停用或回退。
+    fun stageDownload(preview: DictionaryPackPreview, url: String, expected: InstalledDictionaryPack?) {
+        val actual = (pending() ?: installed()).find { it.id == preview.id }
+        check(actual == expected) { "下载期间词库状态已更改，本次安装已取消" }
+        stage(preview, url)
+    }
 
     fun stage(preview: DictionaryPackPreview, sourceUrl: String = "") {
         require(preview.canInstall) { "导入包含非法行，不能安装" }
@@ -49,9 +65,9 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
         val noticeHash = DictionaryPackFormat.sha256(notices)
         val list = (pending() ?: installed()).toMutableList()
         val old = list.find { it.id == preview.id }
-        list.removeAll { it.id == preview.id }
-        list += InstalledDictionaryPack(preview.id, preview.name, preview.version, old?.enabled ?: true,
+        val next = InstalledDictionaryPack(preview.id, preview.name, preview.version, old?.enabled ?: true,
             hash, preview.entries.size, sourceUrl.ifBlank { old?.sourceUrl.orEmpty() }, preview.license, noticeHash, preview.packageHash)
+        if (old == null) list += next else list[list.indexOf(old)] = next
         require(list.size <= 32) { "专题词库最多安装 32 个" }
         atomic(File(root, "sources/$hash.dict.yaml"), source)
         atomic(File(root, "notices/$noticeHash.json"), notices)
@@ -72,11 +88,18 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
 
     fun rollback() {
         require(canRollback()) { "没有可恢复的上一版本" }
-        stageList(packs(read(File(previous, "state.json"))), "恢复上一版本")
+        val current = installed().associateBy { it.id }
+        val restored = packs(read(File(previous, "state.json"))).map { old ->
+            val removed = current[old.id]
+            if (removed != null && old.sourceUrl.isNotEmpty() && removed.sourceUrl == old.sourceUrl && removed.version != old.version) {
+                old.copy(skippedVersion = removed.version, skippedHash = removed.packageHash)
+            } else old
+        }
+        stageList(restored, "恢复上一版本")
     }
 
     private fun stageList(list: List<InstalledDictionaryPack>, action: String) {
-        require(!File(transaction, "journal.json").exists()) { "有未恢复的部署事务，请重新启动 Xime" }
+        require(!journal.exists()) { "有未恢复的部署事务，请重新启动 Xime" }
         list.forEach {
             require(it.id.matches(Regex("[a-z][a-z0-9_-]{0,63}")) && it.hash.matches(Regex("[a-f0-9]{64}"))) { "托管词库状态损坏" }
             require(File(root, "sources/${it.hash}.dict.yaml").isFile) { "暂存词典源文件缺失" }
@@ -85,32 +108,111 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
         atomic(pendingFile, JSONObject().put("packs", JSONArray(list.map { it.json() })).put("action", action).toString().toByteArray())
     }
 
-    fun schemas(): List<String> = rime.listFiles().orEmpty().filter { it.name.endsWith(".schema.yaml") }.mapNotNull { file ->
+    fun schemas(only: Collection<String>? = null): List<String> = rime.listFiles().orEmpty().filter {
+        it.name.endsWith(".schema.yaml") && (only == null || it.name.removeSuffix(".schema.yaml") in only)
+    }.mapNotNull { file ->
         val config = runCatching { DictionaryPackFormat.yaml.parseToYamlNode(file.readText()) as? YamlMap }.getOrNull()
-        val translator = config?.get("translator") as? YamlMap
-        if ((translator?.get("dictionary") as? YamlScalar)?.content != "rime_frost") return@mapNotNull null
-        val id = ((config?.get("schema") as? YamlMap)?.get("schema_id") as? YamlScalar)?.content ?: return@mapNotNull null
+        val translator = config?.get<YamlNode>("translator") as? YamlMap ?: return@mapNotNull null
+        if ((translator.get<YamlNode>("dictionary") as? YamlScalar)?.content != "rime_frost") return@mapNotNull null
+        val schema = config.get<YamlNode>("schema") as? YamlMap ?: return@mapNotNull null
+        val id = (schema.get<YamlNode>("schema_id") as? YamlScalar)?.content ?: return@mapNotNull null
         id.takeIf { it.matches(Regex("[A-Za-z0-9_-]+")) && file.name == "$it.schema.yaml" }
     }.sorted()
 
+    private fun source(pack: InstalledDictionaryPack): ByteArray {
+        val file = File(root, "sources/${pack.hash}.dict.yaml")
+        require(file.canonicalFile == File(root.canonicalFile, "sources/${pack.hash}.dict.yaml") && file.isFile) { "托管词典源文件缺失或路径异常" }
+        val bytes = file.inputStream().use { DictionaryPackFormat.readBounded(it, DictionaryPackFormat.MAX_EXPANDED) }
+        require(DictionaryPackFormat.sha256(bytes) == pack.hash) { "托管词典源文件校验失败" }
+        // 私有源文件也能来自备份，写回前只接受本机转换能产生的独立词条表。
+        val preview = DictionaryPackFormat.parseStoredSource(bytes, file.name).copy(id = pack.id, version = pack.version)
+        require(preview.canInstall && preview.entries.size == pack.entryCount &&
+            preview.source().toByteArray().contentEquals(bytes)) { "备份词典内容不符合托管格式" }
+        return bytes
+    }
+
+    private fun checkOwnership(file: File, pack: InstalledDictionaryPack) {
+        require(file.isFile && file.length() <= DictionaryPackFormat.MAX_EXPANDED &&
+            SchemaManager.fileSha256(file) == pack.hash) { "${file.name} 已被外部修改，拒绝覆盖或重新挂载" }
+    }
+
+    private fun validTable(pack: InstalledDictionaryPack): Boolean =
+        ImportedDictManager.tableEntryCount(target("build/${pack.dictName}.table.bin")) == pack.entryCount
+
+    fun missingDeployments(ids: List<String>, installed: List<InstalledDictionaryPack>): Set<String> {
+        val active = installed.filter { it.enabled }
+        if (ids.isEmpty() || active.isEmpty()) return emptySet()
+        val mounted = ids.map { id ->
+            val file = target("build/$id.schema.yaml")
+            val text = if (file.isFile) file.readText() else ""
+            if (SyllableForms.parseDictionaryName(text) == "rime_frost") ImportedDictManager.parsePacks(text, "translator")
+            else emptyList()
+        }
+        return active.filter { pack ->
+            !target("${pack.dictName}.dict.yaml").isFile || !validTable(pack) || mounted.any { pack.dictName !in it }
+        }.mapTo(linkedSetOf()) { it.id }
+    }
+
+    /** 方案重建只恢复已提交状态。正在部署时由事务负责，不能把旧版本重新写回。 */
+    fun reconcile(enabled: Collection<String>): Boolean {
+        if (!stateFile.isFile || journal.exists()) return false
+        val committed = installed()
+        if (committed.isEmpty()) return false
+        val ids = schemas()
+        if (ids.isEmpty()) return false
+        val active = committed.filter { it.enabled }
+        val names = active.map { it.dictName }
+        val owned = committed.map { it.dictName }.toSet()
+        var changed = false
+        for (pack in active) {
+            val live = target("${pack.dictName}.dict.yaml")
+            if (!live.exists()) {
+                atomic(live, source(pack))
+                changed = true
+            } else checkOwnership(live, pack)
+        }
+        val missingTable = ids.any { it in enabled } && active.any { !validTable(it) }
+        for (id in ids) {
+            val file = target("$id.custom.yaml")
+            val original = if (file.exists()) file.readText() else ""
+            val next = ManagedDictionaryPackPatch.merge(original, names, owned)
+            val compiled = target("build/$id.schema.yaml")
+            val stale = id in enabled && (!compiled.isFile ||
+                ImportedDictManager.parsePacks(compiled.readText(), "translator").filter { it in owned } != names)
+            if (next != original || stale || (missingTable && id in enabled)) {
+                Files.deleteIfExists(compiled.toPath())
+                if (next != original) SchemaCustomPatch.write(file, next)
+                changed = true
+            }
+        }
+        if (missingTable) active.filterNot(::validTable).forEach {
+            Files.deleteIfExists(target("build/${it.dictName}.table.bin").toPath())
+        }
+        return changed
+    }
+
     fun apply(deploy: () -> Boolean, verify: (List<String>, List<InstalledDictionaryPack>) -> Boolean): Boolean {
         if (!pendingFile.exists()) return false
-        require(!File(transaction, "journal.json").exists()) { "部署事务尚未恢复" }
+        require(!journal.exists()) { "部署事务尚未恢复" }
         val desiredState = read(pendingFile)
         val desired = packs(desiredState)
         val current = installed()
         val schemaIds = schemas()
         require(schemaIds.isNotEmpty()) { "未安装使用 rime_frost 主词典的白霜方案" }
         val active = desired.filter { it.enabled }
+        val changedSources = desired.filter { pack ->
+            current.none { it.id == pack.id && it.hash == pack.hash } || !target("${pack.dictName}.dict.yaml").isFile
+        }
+        val rebuild = active.filter { it in changedSources || current.none { old -> old.id == it.id && old.enabled } || !validTable(it) }
         val patches = schemaIds.associateWith { id ->
-            val file = File(rime, "$id.custom.yaml")
+            val file = target("$id.custom.yaml")
             ManagedDictionaryPackPatch.merge(if (file.exists()) file.readText() else "", active.map { it.dictName }, (current + desired).map { it.dictName }.toSet())
         }
         (current + desired).distinctBy { it.id }.forEach { pack ->
-            val live = File(rime, "${pack.dictName}.dict.yaml")
+            val live = target("${pack.dictName}.dict.yaml")
             if (live.exists()) {
                 val installed = current.find { it.id == pack.id } ?: error("已有非托管同名源词典：${live.name}")
-                require(DictionaryPackFormat.sha256(live.readBytes()) == installed.hash) { "${live.name} 已被外部修改；拒绝覆盖" }
+                checkOwnership(live, installed)
             }
         }
         val paths = linkedSetOf<String>()
@@ -121,8 +223,6 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
         }
         schemaIds.forEach { paths += "$it.custom.yaml"; paths += "build/$it.schema.yaml"; paths += "build/$it.prism.bin" }
         paths += "build/rime_frost.prism.bin"
-        File(rime, "build").listFiles().orEmpty().filter { it.name.endsWith(".prism.bin") || it.name.endsWith(".schema.yaml") }
-            .forEach { paths += "build/${it.name}" }
         val spaceNeeded = paths.sumOf { target(it).length() } + desired.sumOf { File(root, "sources/${it.hash}.dict.yaml").length() } + 16L * 1024 * 1024
         require(rime.usableSpace >= spaceNeeded) { "存储空间不足以保留回退快照，已停止部署" }
         transaction.mkdirs()
@@ -133,34 +233,37 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
             files.put(JSONObject().put("path", path).put("exists", original.exists()))
             if (original.exists()) original.copyTo(File(transaction, "files/$path").also { it.parentFile?.mkdirs() }, overwrite = true)
         }
-        atomic(File(transaction, "journal.json"), JSONObject().put("files", files).put("committed", false).toString().toByteArray())
+        atomic(journal, JSONObject().put("files", files).put("committed", false).toString().toByteArray())
         try {
             current.filter { it.id !in desired.map { pack -> pack.id } }.forEach {
                 target("${it.dictName}.dict.yaml").delete()
                 target("build/${it.dictName}.table.bin").delete()
                 target("build/${it.dictName}.reverse.bin").delete()
             }
-            desired.forEach { pack -> atomic(target("${pack.dictName}.dict.yaml"), File(root, "sources/${pack.hash}.dict.yaml").readBytes()) }
-            patches.forEach { (id, text) -> atomic(target("$id.custom.yaml"), text.toByteArray()) }
+            changedSources.forEach { pack -> atomic(target("${pack.dictName}.dict.yaml"), source(pack)) }
+            patches.forEach { (id, text) ->
+                val file = target("$id.custom.yaml")
+                if (text != (if (file.exists()) file.readText() else "")) SchemaCustomPatch.write(file, text)
+            }
             // librime 的配置时间戳精确到秒；仅移除目标编译配置，避免快速启停复用旧 packs。
             schemaIds.forEach { id ->
                 val compiled = target("build/$id.schema.yaml")
                 check(!compiled.exists() || compiled.delete()) { "无法更新方案编译配置：$id" }
             }
             // pack 编译出错可能仍返回 true；移除旧托管产物，避免把旧表误判为新版本。
-            active.forEach { pack ->
+            rebuild.forEach { pack ->
                 listOf("table.bin", "reverse.bin").forEach { suffix ->
                     val compiled = target("build/${pack.dictName}.$suffix")
                     check(!compiled.exists() || compiled.delete()) { "无法更新词库编译产物：${pack.id}" }
                 }
             }
             require(deploy()) { "Rime 未完成增量部署" }
-            require(active.all { pack -> validTable(target("build/${pack.dictName}.table.bin")) } && verify(schemaIds, active)) { "扩展词典编译或方案挂载校验失败" }
+            require(active.all(::validTable) && verify(schemaIds, active)) { "扩展词典编译条数或方案挂载校验失败" }
             val newState = read(stateFile).put("packs", JSONArray(desired.map { it.json() }))
                 .put("lastSuccess", System.currentTimeMillis())
             addHistory(newState, desiredState.optString("action", "词库变更") + "：部署成功")
             atomic(stateFile, newState.toString().toByteArray())
-            atomic(File(transaction, "journal.json"), JSONObject().put("files", files).put("committed", true).toString().toByteArray())
+            atomic(journal, JSONObject().put("files", files).put("committed", true).toString().toByteArray())
             pendingFile.delete()
             previous.deleteRecursively()
             check(transaction.renameTo(previous)) { "无法保存上一版本回退快照" }
@@ -168,6 +271,10 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
             return true
         } catch (failure: Exception) {
             restore(transaction)
+            if (failure is DictionaryDeploymentDeferred) {
+                transaction.deleteRecursively()
+                throw failure
+            }
             pendingFile.delete()
             val state = read(stateFile)
             addHistory(state, "部署失败并恢复原文件：${failure.message}")
@@ -179,16 +286,23 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
     }
 
     fun recover() {
-        val journal = File(transaction, "journal.json")
-        if (!journal.exists()) { transaction.deleteRecursively(); return }
+        if (!journal.exists()) {
+            if (transaction.exists()) transaction.deleteRecursively()
+            return
+        }
         if (!read(journal).optBoolean("committed", false)) {
             restore(transaction)
+            val state = read(stateFile)
+            addHistory(state, "上次部署中断，已恢复原词库")
+            atomic(stateFile, state.toString().toByteArray())
+            Files.deleteIfExists(pendingFile.toPath())
             transaction.deleteRecursively()
         } else {
+            Files.deleteIfExists(pendingFile.toPath())
             previous.deleteRecursively()
             check(transaction.renameTo(previous)) { "无法恢复已提交的词库快照" }
         }
-        pendingFile.delete()
+        pruneSources()
     }
 
     private fun restore(directory: File) {
@@ -204,29 +318,43 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
 
     private fun target(relative: String): File {
         require(relative.matches(Regex("(?:xime_pack_[a-z][a-z0-9_-]*\\.dict\\.yaml|[A-Za-z0-9_-]+\\.custom\\.yaml|build/[A-Za-z0-9_-]+\\.(?:schema\\.yaml|prism\\.bin|table\\.bin|reverse\\.bin))"))) { "非法托管文件路径" }
-        return File(rime, relative).also { require(it.canonicalPath.startsWith(rime.canonicalPath + File.separator)) }
+        return File(rime, relative).also {
+            require(it.canonicalFile == File(rime.canonicalFile, relative)) { "托管路径不能指向其他文件" }
+        }
     }
 
     private fun validateSyllables(entries: List<DictEntry>) {
+        val missing = linkedSetOf<String>()
+        entries.forEach { missing.addAll(it.code.split(' ')) }
         val seen = hashSetOf<String>()
-        val syllables = hashSetOf<String>()
-        fun collect(name: String) {
+        val base = rime.canonicalPath + File.separator
+        fun collect(name: String, depth: Int) {
             if (!seen.add(name)) return
+            require(depth <= 16 && seen.size <= 256) { "主词典引用过多" }
             val source = File(rime, "$name.dict.yaml")
-            require(source.canonicalPath.startsWith(rime.canonicalPath + File.separator) && source.isFile) { "白霜主词典来源缺失：$name" }
+            require(source.canonicalPath.startsWith(base) && source.isFile) { "白霜主词典来源缺失：$name" }
             val header = StringBuilder()
-            var data = false
-            source.bufferedReader().useLines { lines -> lines.forEach { line ->
-                if (!data) {
-                    if (line.trim() == "...") data = true
-                    else { require(header.length + line.length <= 65536) { "主词典头部异常" }; header.appendLine(line) }
+            source.bufferedReader().use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: error("白霜主词典头部未结束：$name")
+                    if (line.trim() == "...") break
+                    require(header.length + line.length <= 65536) { "主词典头部异常" }
+                    header.appendLine(line)
                 }
-                else if (!line.startsWith('#')) line.split('\t').getOrNull(1)?.trim()?.split(Regex("\\s+"))?.let(syllables::addAll)
-            } }
-            DictionaryHelper.parseImportTables(header.toString()).forEach(::collect)
+                // 通常第一张字表即可覆盖。仍检查后续引用存在，不再扫描无关的词条。
+                while (missing.isNotEmpty()) {
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank() || line.startsWith('#')) continue
+                    val first = line.indexOf('\t')
+                    if (first < 0) continue
+                    val end = line.indexOf('\t', first + 1).let { if (it < 0) line.length else it }
+                    val code = line.substring(first + 1, end).trim()
+                    if (' ' in code) code.split(' ').forEach { missing.remove(it) } else missing.remove(code)
+                }
+            }
+            DictionaryHelper.parseImportTables(header.toString()).forEach { collect(it, depth + 1) }
         }
-        collect("rime_frost")
-        val missing = entries.flatMap { it.code.split(' ') }.toSet() - syllables
+        collect("rime_frost", 0)
         require(missing.isEmpty()) { "拼音不在本机白霜主词典音节表中：${missing.take(20).joinToString()}" }
     }
 
@@ -238,7 +366,15 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
     }
 
     private fun packs(state: JSONObject): List<InstalledDictionaryPack> = state.optJSONArray("packs")?.let { list ->
-        (0 until list.length()).map { InstalledDictionaryPack.from(list.getJSONObject(it)) }
+        require(list.length() <= 32) { "托管词库数量异常" }
+        val seen = mutableSetOf<String>()
+        (0 until list.length()).map {
+            val pack = InstalledDictionaryPack.from(list.getJSONObject(it))
+            require(pack.id.matches(Regex("[a-z][a-z0-9_-]{0,63}")) && seen.add(pack.id) &&
+                pack.hash.matches(Regex("[a-f0-9]{64}")) && pack.version.matches(Regex("[A-Za-z0-9.+_-]{1,96}")) &&
+                pack.entryCount in 1..100_000) { "托管词库状态损坏" }
+            pack
+        }
     }.orEmpty()
 
     private fun read(file: File): JSONObject = if (file.exists()) JSONObject(file.readText()) else JSONObject()
@@ -256,9 +392,4 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
         Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
-    private fun validTable(file: File): Boolean = file.isFile && file.inputStream().use { input ->
-        val magic = "Rime::Table/".toByteArray()
-        val actual = ByteArray(magic.size)
-        input.read(actual) == actual.size && actual.contentEquals(magic)
-    }
 }

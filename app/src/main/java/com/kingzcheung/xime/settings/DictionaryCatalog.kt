@@ -31,9 +31,19 @@ internal object DictionaryCatalog {
         return first in 1..223 && !(first == 100 && second in 64..127)
     }
 
-    fun needsUpdate(entry: CloudDictionary, current: InstalledDictionaryPack): Boolean {
+    fun hashConflict(entry: CloudDictionary, current: InstalledDictionaryPack): Boolean {
+        val known = when (entry.version) {
+            current.version -> current.packageHash
+            current.skippedVersion -> current.skippedHash
+            else -> ""
+        }
+        return known.isNotEmpty() && known != entry.sha256
+    }
+
+    fun needsUpdate(entry: CloudDictionary, current: InstalledDictionaryPack, automatic: Boolean = false): Boolean {
+        require(!hashConflict(entry, current)) { "同一版本的包校验值发生变化，本次更新已停止" }
+        if (automatic && entry.version == current.skippedVersion) return false
         if (current.version != entry.version) return true
-        require(current.packageHash.isEmpty() || current.packageHash == entry.sha256) { "同一版本的包校验值发生变化，本次更新已停止" }
         return current.packageHash.isEmpty()
     }
 

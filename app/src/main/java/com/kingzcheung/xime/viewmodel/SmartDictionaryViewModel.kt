@@ -46,13 +46,20 @@ class SmartDictionaryViewModel(application: Application) : AndroidViewModel(appl
                 }
             }
         }
-        load()
     }
 
     fun load() = operation {
         refresh()
-        viewModelScope.launch {
-            runCatching { DictionaryCloudUpdates.check(context) }
+        val snapshot = mutableState.value.snapshot
+        if (snapshot.pending != null && !snapshot.needsSchema) applyAndRefresh()
+        if (mutableState.value.cloud.shouldRefreshOnOpen(System.currentTimeMillis())) viewModelScope.launch {
+            try {
+                DictionaryCloudUpdates.check(context, onOpen = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 网络错误由目录状态展示，已安装词库继续离线使用。
+            }
             refresh()
         }
     }
@@ -110,7 +117,7 @@ class SmartDictionaryViewModel(application: Application) : AndroidViewModel(appl
         refresh()
     }
     private suspend fun refresh() {
-        val snapshot = DictionaryPackManager.snapshot(context)
+        val snapshot = DictionaryPackManager.snapshot(context, inspectDeployment = true)
         val cloud = DictionaryCloudUpdates.state(context)
         mutableState.update { it.copy(snapshot = snapshot, cloud = cloud) }
     }

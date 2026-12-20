@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.kingzcheung.xime.R
 import com.kingzcheung.xime.i18n.tr
+import com.kingzcheung.xime.rime.RimeConfigHelper
+import com.kingzcheung.xime.rime.RimeEngine
 import com.kingzcheung.xime.scheme.SchemeDeployer
 import com.kingzcheung.xime.scheme.SchemeFiles
 import com.kingzcheung.xime.lexicon.LexiconCodeSystem
@@ -13,15 +15,20 @@ import com.kingzcheung.xime.data.db.ImportedLexiconEntity
 import com.kingzcheung.xime.data.db.XimeDatabase
 import com.kingzcheung.xime.lexicon.ParsedLexicon
 import com.kingzcheung.xime.settings.DictEntry
+import com.kingzcheung.xime.settings.ManagedDictionaryPackPatch
 import com.kingzcheung.xime.settings.SchemaCustomPatch
 import com.kingzcheung.xime.settings.SchemaManager
 import com.kingzcheung.xime.util.FileLogger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.security.MessageDigest
 import kotlin.random.Random
 
@@ -39,8 +46,6 @@ object ImportedDictManager {
     private const val PACK_PREFIX = "xime_import_"
     private const val MANIFEST_DIR = "imported_dicts"
     private const val MANIFEST_FILE = "manifest.json"
-    private const val BLOCK_START = "# >>> xime-imported-dicts"
-    private const val BLOCK_END = "# <<< xime-imported-dicts"
 
     @Serializable
     data class ImportedDict(
@@ -77,6 +82,11 @@ object ImportedDictManager {
 
     data class SchemeOption(val id: String, val name: String)
 
+    // 从读取绑定到部署及 Room 提交都使用同一把部署锁，避免自动更新读到一半的变更。
+    private suspend fun <T> changeBindings(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
+        RimeConfigHelper.withDeploymentLock { runCatching { runBlocking { block() } } }
+    }
+
     /** 可挂拼音词库的已启用方案；用户必须自己选，不能自动决定。 */
     fun compatiblePinyinSchemes(context: Context): List<SchemeOption> =
         SchemaManager.getEnabledSchemas(context)
@@ -101,7 +111,7 @@ object ImportedDictManager {
         sourceName: String,
         schemeIds: List<String>,
         allowUnbound: Boolean = false,
-    ): Result<ImportedDict> = runCatching {
+    ): Result<ImportedDict> = changeBindings {
         if (parsed.entries.isEmpty()) {
             throw IOException(tr(R.string.s_ciku_wuneirong))
         }
@@ -184,7 +194,7 @@ object ImportedDictManager {
     }
 
     /** 删除一本导入词库：摘掉 packs、删派生词典、部署、更新清单。 */
-    suspend fun delete(context: Context, id: String): Result<Unit> = runCatching {
+    suspend fun delete(context: Context, id: String): Result<Unit> = changeBindings {
         val all = list(context)
         val record = all.firstOrNull { it.id == id }
             ?: throw IOException("词库记录不存在")
@@ -204,12 +214,13 @@ object ImportedDictManager {
                 dictFile.copyTo(backupFile, overwrite = true)
                 dictFile.delete()
             }
-            SchemeDeployer.deploy(context)
+            deployBindings(context, record.attachedSchemas, record.copy(enabled = false))
             File(rimeDir, "build/${record.id}.table.bin").delete()
             dao(context).delete(record.id)
         } catch (e: Exception) {
-            if (hadDict) backupFile.copyTo(dictFile, overwrite = true)
+            if (hadDict && !dictFile.exists()) backupFile.copyTo(dictFile)
             restorePacks(backups)
+            runCatching { SchemeDeployer.deploy(context) }.onFailure(e::addSuppressed)
             backupFile.delete()
             throw e
         }
@@ -217,7 +228,7 @@ object ImportedDictManager {
     }
 
     /** 启用/停用：停用只摘 packs，保留派生词典和记录。 */
-    suspend fun setEnabled(context: Context, id: String, enabled: Boolean): Result<Unit> = runCatching {
+    suspend fun setEnabled(context: Context, id: String, enabled: Boolean): Result<Unit> = changeBindings {
         val all = list(context)
         val index = all.indexOfFirst { it.id == id }
         if (index < 0) throw IOException("词库记录不存在")
@@ -234,7 +245,7 @@ object ImportedDictManager {
             namespaceHints = record.namespaces,
         )
         try {
-            SchemeDeployer.deploy(context)
+            deployBindings(context, record.attachedSchemas, record)
             if (enabled) {
                 val table = File(SchemaManager.getRimeDir(context), "build/${record.id}.table.bin")
                 if (!table.isFile) throw IOException(tr(R.string.s_ciku_meiyouchanwu, record.id))
@@ -242,12 +253,29 @@ object ImportedDictManager {
             dao(context).setEnabled(record.id, enabled)
         } catch (e: Exception) {
             restorePacks(backups)
-            runCatching { SchemeDeployer.deploy(context) }
+            runCatching { SchemeDeployer.deploy(context) }.onFailure(e::addSuppressed)
             throw e
         }
     }
 
-    private data class CustomBackup(val file: File, val original: String?)
+    // table 文件可能来自旧挂载。提交绑定前核对每个受影响的白霜方案实际读取到的 packs。
+    private fun deployBindings(context: Context, affected: List<String>, record: ImportedDict): SchemeDeployer.Result {
+        val result = SchemeDeployer.deploy(context, bindingsPrepared = true)
+        val rime = SchemaManager.getRimeDir(context)
+        val engine = RimeEngine.getInstance()
+        val enabled = SchemaManager.getEnabledSchemas(context)
+        for (id in affected.filter { it in enabled }) {
+            val schema = File(rime, "$id.schema.yaml")
+            if (!schema.isFile || SyllableForms.parseDictionaryName(schema.readText()) != "rime_frost") continue
+            val expected = record.enabled && id in record.attachedSchemas
+            if (engine.getSchemaDictionary(id) != "rime_frost" || (record.id in engine.getSchemaPacks(id)) != expected) {
+                throw IOException("白霜方案 $id 的词库挂载与预期不符")
+            }
+        }
+        return result
+    }
+
+    private data class CustomBackup(val file: File, val original: String?, val frost: Boolean)
 
     /** 按期望的清单重写各方案的 packs 托管块；返回原文件内容用于回滚。 */
     private fun applyPacksForSchemes(
@@ -265,12 +293,7 @@ object ImportedDictManager {
                         ?.namespaces?.get(schemeId)
                     ?: "translator"
                 val custom = File(rimeDir, "$schemeId.custom.yaml")
-                // 块外若已有同名 "packs/+"（第三方方案自带），先收编进我们的块，
-                // 否则 YAML 重复键会让其中一边静默丢失。
-                val (original, adopted) = adoptOutsideAppendPacks(
-                    SchemaCustomPatch.readText(custom),
-                    namespace,
-                )
+                val original = if (custom.isFile) custom.readText() else ""
                 val packs = records
                     .filter {
                         it.enabled && schemeId in it.attachedSchemas &&
@@ -283,30 +306,25 @@ object ImportedDictManager {
                 // syllabary，导致后面导入词库编出 0 条目表；不碰原 schema，
                 // 在 custom.yaml 里改成显式覆盖 packs，只保留有源文件的那几项。
                 val schemaFile = File(rimeDir, "$schemeId.schema.yaml")
-                val declared = if (schemaFile.isFile) {
-                    parsePacks(schemaFile.readText(Charsets.UTF_8), namespace)
-                } else {
-                    emptyList()
-                }
+                val schema = if (schemaFile.isFile) schemaFile.readText() else ""
+                val declared = parsePacks(schema, namespace)
                 val validDeclared = declared.filter { File(rimeDir, "$it.dict.yaml").isFile }
                 val hasDangling = validDeclared.size != declared.size
-                val finalPacks = if (hasDangling) {
-                    (validDeclared + adopted + packs).distinct()
+                val frost = namespace == "translator" && SyllableForms.parseDictionaryName(schema) == "rime_frost"
+                val next = if (frost && !hasDangling) {
+                    ManagedDictionaryPackPatch.mergeImported(original, packs)
                 } else {
-                    (adopted + packs).distinct()
+                    val (base, adopted) = adoptOutsideAppendPacks(original, namespace)
+                    val keep = if (hasDangling) validDeclared else emptyList()
+                    upsertManagedPackBlock(base, namespace, (keep + adopted + packs).distinct(), replacePacks = hasDangling)
                 }
-
-                if (original.isBlank() && finalPacks.isEmpty()) continue
-                backups += CustomBackup(custom, original.ifBlank { null })
-                SchemaCustomPatch.write(
-                    custom,
-                    upsertManagedPackBlock(
-                        original,
-                        namespace,
-                        finalPacks,
-                        replacePacks = hasDangling,
-                    ),
-                )
+                if (next == original) continue
+                backups += CustomBackup(custom, original.takeIf { custom.isFile }, frost)
+                SchemaCustomPatch.write(custom, next)
+                // librime 按秒判断文件时间，连续切换时不能复用上一次的挂载列表。
+                if (frost) {
+                    Files.deleteIfExists(File(rimeDir, "build/$schemeId.schema.yaml").toPath())
+                }
             }
         } catch (e: Exception) {
             restorePacks(backups)
@@ -322,6 +340,10 @@ object ImportedDictManager {
                 backup.file.delete()
             } else {
                 SchemaCustomPatch.write(backup.file, original)
+            }
+            if (backup.frost) {
+                val id = backup.file.name.removeSuffix(".custom.yaml")
+                Files.deleteIfExists(File(backup.file.parentFile, "build/$id.schema.yaml").toPath())
             }
         }
     }
@@ -519,7 +541,7 @@ object ImportedDictManager {
 
     internal data class TranslatorInfo(val component: String, val namespace: String)
 
-    /** 从 schema 的 `engine/translators` 里找第一个 table/script translator。 */
+    /** 白霜在主翻译器之前挂了辅助查字，不能把辅助表当成主词典。 */
     internal fun parseMainTranslator(schemaText: String): TranslatorInfo? {
         var inTranslators = false
         for (raw in schemaText.lineSequence()) {
@@ -534,6 +556,7 @@ object ImportedDictManager {
             if (item.isEmpty()) continue
             val component = item.substringBefore('@').trim()
             val namespace = if ('@' in item) item.substringAfter('@').trim() else "translator"
+            if (component == "table_translator" && namespace == "frost_aux") continue
             if (component == "table_translator" || component == "script_translator") {
                 return TranslatorInfo(component, namespace)
             }
@@ -655,7 +678,7 @@ object ImportedDictManager {
 
             // 未挂载时不写 packs，也不会有 table 产物；等用户绑定后再编译。
             if (schemeIds.isNotEmpty()) {
-                val deploy = SchemeDeployer.deploy(context)
+                val deploy = deployBindings(context, schemeIds, record)
                 val table = File(rimeDir, "build/$id.table.bin")
                 Log.i(TAG, "deploy ok=${deploy.ok} missing=${deploy.missingSchemas} table=${table.isFile}")
                 if (!table.isFile) {
@@ -693,13 +716,13 @@ object ImportedDictManager {
             dictFile.delete()
             restorePacks(backups)
             // 尽量把已部署的 pack 撤掉；失败也不再掩盖原始错误。
-            runCatching { SchemeDeployer.deploy(context) }
+            runCatching { SchemeDeployer.deploy(context) }.onFailure(e::addSuppressed)
             throw e
         }
     }
 
     /** 已导入词库改挂到新方案集合；旧方案不在新集合里就摘掉。 */
-    suspend fun rebind(context: Context, id: String, schemeIds: List<String>): Result<Unit> = runCatching {
+    suspend fun rebind(context: Context, id: String, schemeIds: List<String>): Result<Unit> = changeBindings {
         val all = list(context)
         val index = all.indexOfFirst { it.id == id }
         if (index < 0) throw IOException("词库记录不存在")
@@ -727,13 +750,13 @@ object ImportedDictManager {
         val hints = old.namespaces + namespaces
         val backups = applyPacksForSchemes(context, affected, updated, hints)
         try {
-            SchemeDeployer.deploy(context)
+            deployBindings(context, affected, updated[index])
             val table = File(SchemaManager.getRimeDir(context), "build/${old.id}.table.bin")
             if (!table.isFile) throw IOException(tr(R.string.s_ciku_meiyouchanwu, old.id))
             dao(context).upsert(updated[index].toEntity())
         } catch (e: Exception) {
             restorePacks(backups)
-            runCatching { SchemeDeployer.deploy(context) }
+            runCatching { SchemeDeployer.deploy(context) }.onFailure(e::addSuppressed)
             throw e
         }
     }
@@ -742,7 +765,7 @@ object ImportedDictManager {
      * 读 `Rime::Table/4.0` 表头里的 num_entries（偏移 0x28，小端）。
      * 只认这个格式；其它版本返回 null（不做判断）。
      */
-    private fun tableEntryCount(file: File): Int? = runCatching {
+    internal fun tableEntryCount(file: File): Int? = runCatching {
         file.inputStream().use { input ->
             val header = ByteArray(0x2C)
             var read = 0

@@ -5,6 +5,7 @@ import com.kingzcheung.xime.dictionary.ImportedDictManager
 import com.kingzcheung.xime.rime.RimeConfigHelper
 import com.kingzcheung.xime.rime.RimeEngine
 import com.kingzcheung.xime.settings.FuzzyPinyinManager
+import com.kingzcheung.xime.settings.DictionaryPackManager
 import com.kingzcheung.xime.settings.PersonalDictManager
 import com.kingzcheung.xime.settings.SchemaManager
 import com.kingzcheung.xime.util.FileLogger
@@ -34,7 +35,11 @@ internal object SchemeDeployer {
     /**
      * @param force 内容刚整体替换过（build 属于旧包）→ 删 build 全量重编。
      */
-    fun deploy(context: Context, force: Boolean = false): Result {
+    fun deploy(context: Context, force: Boolean = false, bindingsPrepared: Boolean = false): Result =
+        RimeConfigHelper.withDeploymentLock { deployLocked(context, force, bindingsPrepared) }
+
+    private fun deployLocked(context: Context, force: Boolean, bindingsPrepared: Boolean): Result {
+        DictionaryPackManager.recoverBeforeInitialization(context)
         val rimeDir = SchemeFiles.rimeDir(context)
         rimeDir.mkdirs()
 
@@ -48,9 +53,9 @@ internal object SchemeDeployer {
         // 模糊拼音是用户级状态，部署前物化成各方案 custom.yaml 的托管块。
         FuzzyPinyinManager.reconcile(context)
         runBlocking { PersonalDictManager.ensureSchemaPacks(context) }
-        // 导入词库块按 DB 重建（坏档修复后、部署前，保证 packs 不丢）。
-        runCatching {
-            runBlocking { ImportedDictManager.reconcileManagedBlocks(context) }
+        // 导入操作先写新绑定、部署成功后才提交 Room。此时从 DB 重放会把变更撤回。
+        if (!bindingsPrepared) runCatching {
+            runBlocking { ImportedDictManager.reconcileManagedBlocks(context).getOrThrow() }
         }.onFailure {
             FileLogger.w(TAG, "reconcile imported lexicon blocks failed: ${it.message}")
         }
