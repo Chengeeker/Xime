@@ -149,4 +149,5 @@ data class KeyboardCallbacks(
      * 手写活动区固化（停顿/点选确认）后触发联想推理（基于已上屏文本）。
      */
     val onHandwritingFinalize: (() -> Unit)? = null,
+    val onBeforeT9Input: (() -> Unit)? = null,
 )

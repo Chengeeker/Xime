@@ -88,7 +88,9 @@ class VoiceRecognitionHandlerFinishTest {
             managerFactory = { mockManager },
             mainHandler = mockMainHandler
         )
+        whenever(mockInputConnection.setComposingText(any(), anyInt())).thenReturn(true)
         handler.initialize()
+        handler.startRecognition()
 
         val onResultCaptor = argumentCaptor<(String) -> Unit>()
         val onPartialCaptor = argumentCaptor<(String) -> Unit>()
@@ -174,7 +176,7 @@ class VoiceRecognitionHandlerFinishTest {
         // 迟到的最终结果被抑制：不再写入输入框（避免重复/错乱）
         onResult.invoke("你好世界再见")
         verify(mockInputConnection, times(1)).commitText(any(), anyInt())
-        assertEquals(2, voiceCompleteCount)
+        assertEquals(1, voiceCompleteCount)
     }
 
     @Test
@@ -183,8 +185,13 @@ class VoiceRecognitionHandlerFinishTest {
 
         verify(mockManager).stopRecognition()
         assertEquals(1, voiceCompleteCount)
-        assertTrue(posted.isEmpty())
+        assertEquals(1, posted.size)
         assertFalse(stateChanges.any { it.voiceRecognitionState == RecognitionState.PROCESSING })
+        runTimeouts()
+        onResult("迟到")
+        assertFalse(handler.hasPendingSpeech)
+        verify(mockInputConnection, never()).commitText(any(), anyInt())
+        assertEquals(1, voiceCompleteCount)
     }
 
     @Test
@@ -321,6 +328,7 @@ class VoiceRecognitionHandlerFinishTest {
         verify(mockManager, never()).stopRecognition()
         assertEquals(0, voiceCompleteCount)
 
+        handler.finishRecognition()
         // 引擎随后才吐出的最终结果被丢弃，不再写入输入框
         onResult.invoke("你好世界再见")
         verify(mockInputConnection, times(1)).commitText(any(), anyInt())
@@ -341,6 +349,7 @@ class VoiceRecognitionHandlerFinishTest {
         verify(mockInputConnection).commitText(eq("，"), eq(1))
         assertEquals(0, voiceCompleteCount)
 
+        handler.finishRecognition()
         runTimeouts()
         onResult.invoke("你好世界再见")
         verify(mockInputConnection, times(1)).commitText(any(), anyInt())
@@ -369,6 +378,7 @@ class VoiceRecognitionHandlerFinishTest {
         verify(mockInputConnection, never()).commitText(any(), anyInt())
         verify(mockInputConnection, never()).finishComposingText()
 
+        handler.finishRecognition()
         // 动作之后引擎才吐出的结果不该上屏
         onPartial.invoke("你好")
         onResult.invoke("你好")
@@ -465,5 +475,86 @@ class VoiceRecognitionHandlerFinishTest {
 
         // 行为与修复前一致：整段写入
         verify(mockInputConnection).setComposingText(eq("一个人，两个人"), eq(1))
+    }
+
+    @Test
+    fun 继续打字后多次迟到的状态和文本都不得覆写新内容() {
+        wireFakeInputBox()
+        onPartial("你好")
+        handler.takeOverForTyping()
+        fakeBoxText += "x"
+        repeat(2) {
+            onState(RecognitionState.LISTENING)
+            onPartial("重写")
+            onResult("识别修正")
+            onError("错误", false)
+        }
+        runTimeouts()
+        assertEquals("你好，x", fakeBoxText)
+        verify(mockInputConnection, never()).deleteSurroundingText(anyInt(), anyInt())
+        verify(mockManager).stopRecognition()
+        assertEquals(1, voiceCompleteCount)
+    }
+
+    @Test
+    fun 正常结束尚未等到最终结果时开始打字立即确认当前文字() {
+        wireFakeInputBox()
+        onPartial("你好")
+        handler.finishRecognition()
+        handler.takeOverForTyping()
+        fakeBoxText += "abc"
+        onResult("无关")
+        runTimeouts()
+        assertEquals("你好，abc", fakeBoxText)
+        assertEquals(1, voiceCompleteCount)
+    }
+
+    @Test
+    fun 无中间结果的短语音允许补交一次且不重复结束() {
+        handler.finishRecognition()
+        onPartial("旧")
+        onResult("你好")
+        onResult("重复")
+        runTimeouts()
+        verify(mockInputConnection, never()).setComposingText(any(), anyInt())
+        verify(mockInputConnection).commitText(eq("你好，"), eq(1))
+        verify(mockInputConnection).commitText(any(), anyInt())
+        assertEquals(1, voiceCompleteCount)
+    }
+
+    @Test
+    fun 无中间结果的短语音被按键接管后禁止补写() {
+        handler.finishRecognition()
+        handler.takeOverForTyping()
+        onResult("上一句")
+        verify(mockInputConnection, never()).commitText(any(), anyInt())
+        assertTrue(posted.isEmpty())
+        assertEquals(1, voiceCompleteCount)
+    }
+
+    @Test
+    fun 切换输入框后迟到监听状态不能重新启用旧识别() {
+        handler.abandonSession()
+        onState(RecognitionState.LISTENING)
+        onPartial("旧")
+        repeat(2) { onResult("旧") }
+        verify(mockInputConnection, never()).setComposingText(any(), anyInt())
+        verify(mockInputConnection, never()).commitText(any(), anyInt())
+        assertEquals(0, voiceCompleteCount)
+    }
+
+    @Test
+    fun 再次开始录音后可以接收新的结果() {
+        handler.takeOverForTyping()
+        assertFalse(handler.hasPendingSpeech)
+        onState(RecognitionState.LISTENING)
+        assertFalse(handler.hasPendingSpeech)
+        onResult("忽略")
+        handler.startRecognition()
+        assertTrue(handler.hasPendingSpeech)
+        onResult("新录音")
+        verify(mockInputConnection).commitText(eq("新录音，"), eq(1))
+        verify(mockInputConnection).commitText(any(), anyInt())
+        assertEquals(1, voiceCompleteCount)
     }
 }

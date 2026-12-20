@@ -96,6 +96,14 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         // 空键无任何按键语义，且下游 Rime 路由按 key[0] 取码（key.lowercase()[0]），
         // 空串会越界崩溃（2026-09-14 真机实证：滑动手势 commit 值为空时触发）。
         if (key.isEmpty()) return
+        if (service.voiceRecognitionHandler.hasPendingSpeech) {
+            // 硬件/手势也可能从后台派键。交还 composing 与处理该键必须有序。
+            if (android.os.Looper.myLooper() != service.mainHandler.looper) {
+                service.mainHandler.post { handleKeyPress(key, isShifted) }
+                return
+            }
+            service.takeOverVoiceInput()
+        }
         if (service.uiState.value.toolPanelInputFocused) {
             val candState = service.candidateState.value
             val hasComposing = candState.isComposing || candState.inputText.isNotEmpty()
@@ -236,17 +244,6 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     }
                     return
                 }
-            }
-        }
-        // 常驻语音模式下开始打字：先结束语音会话（提交已识别文本），再处理按键
-        val current = service.uiState.value
-        if (current.isVoiceMode && current.voiceSticky) {
-            // 回车/换行会立即触发宿主动作（聊天应用里回车即"发送"）：必须先封口，
-            // 否则收尾等待中的最终结果在发送之后才落进输入框，内容重复/错位。
-            if (key == "enter" || key == "newline") {
-                service.sealVoiceSessionForSend()
-            } else {
-                service.endVoiceSession()
             }
         }
         // 长按退格以固定频率重复派发，走合并路径，避免 keyJobs 堆积导致候选栏抖动

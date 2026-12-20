@@ -508,7 +508,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         onSpectrumChanged = { spectrum ->
             voiceSpectrumState.value = spectrum
         },
-        onComposingWritten = { markInputBoxComposing() }
+        onComposingWritten = { markInputBoxComposing() },
+        onComposingFinished = { inputBoxComposingActive = false },
     )
 
     /**
@@ -520,19 +521,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      */
     internal fun endVoiceSession() {
         voiceRecognitionHandler.cancelPreStart()
+        if (pendingVoiceAction != null) voiceRecognitionHandler.sealPendingForSend()
         voiceRecognitionHandler.finishRecognition()
     }
 
-    /**
-     * 发送类动作前的语音会话收尾：立即冲刷已识别文本并丢弃迟到结果
-     * （见 [VoiceRecognitionHandler.sealPendingForSend]），随后结束会话。
-     *
-     * 与 [endVoiceSession] 的区别是"不等引擎最终结果"——宿主动作（聊天应用的回车即"发送"）
-     * 马上就要执行，等来的最终结果只会落在动作之后，造成输入框内容重复或错位。
-     */
-    internal fun sealVoiceSessionForSend() {
-        voiceRecognitionHandler.sealPendingForSend()
-        endVoiceSession()
+    internal fun takeOverVoiceInput() = voiceRecognitionHandler.takeOverForTyping()
+
+    private fun discardVoiceSession() {
+        pendingVoiceAction = null
+        voiceRecognitionHandler.textLengthBeforeVoiceInput = -1
+        voiceRecognitionHandler.abandonSession()
+        if (uiState.value.isVoiceMode || voiceRecordingStarted) {
+            voiceRecognitionHandler.cancelPreStart()
+            restoreAfterVoiceFinish()
+        }
     }
 
     /** 语音会话真正完成（最终结果已提交/超时兜底/出错）后恢复键盘状态。幂等。 */
@@ -2475,6 +2477,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         )
         // 秘密输入框判定（密码/终端，不含 NO_SUGGESTIONS）：英文联想/回删替换的禁用线
         editorSecret = EditorInfoClassifier.isSecretEditor(attribute)
+        if (!restarting || editorSecret) discardVoiceSession()
 
         // 输入 target 变化：旧编辑框的 composing 区域不再可达，复位标记。
         // 防御 stale 标记导致 endComposingInputBox 对新编辑框执行 setComposingText("")
@@ -3011,24 +3014,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         calculatorEngine.clear()
         rimeEngine.clearComposition()
         t9PartialSegments.clear()
-        // 输入法隐藏/结束输入：静默停止语音会话，丢弃未识别文本，避免迟到结果写入新输入框
-        if (uiState.value.isVoiceMode || voiceRecordingStarted) {
-            voiceRecognitionHandler.abandonSession()
-            voiceRecognitionHandler.stopRecognition()
-            voiceRecognitionHandler.cancelPreStart()
-            isTrackingVoiceButtons = false
-            voiceRecordingStarted = false
-            voiceAmplitudeState.floatValue = 0f
-            uiState.value = uiState.value.copy(
-                isVoiceMode = false,
-                voiceSticky = false,
-                voiceButtonState = VoiceButtonState(),
-                voiceRecognitionState = RecognitionState.IDLE,
-                voiceRecognizedText = "",
-                voiceAmplitude = 0f
-            )
-            keyboardViewModel.exitVoice()
-        }
+        // 短语音可能已经退出面板，仍需取消补写。
+        discardVoiceSession()
         uiState.value = uiState.value.copy(
             t9ResetSignal = uiState.value.t9ResetSignal + 1,
             t9RightCandidateSelectedCount = 0,
@@ -3389,6 +3376,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 需在主线程调用。
      */
     internal fun commitTextSilently(text: String, isPaste: Boolean = false) {
+        if (text.isNotEmpty()) takeOverVoiceInput()
         // 会话日志：上屏文本（用于把按键序列与其最终结果对齐）
         KeyTapLogger.recordCommit(text, isPaste)
         if (uiState.value.quickSendFormFocused) {
@@ -3471,6 +3459,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             return
         }
         if (deleteSessionActive) return
+        takeOverVoiceInput()
         val before = readTextBeforeCursorWindowed() ?: return
         deleteSessionActive = true
         deleteSessionBeforeText = before

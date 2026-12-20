@@ -604,6 +604,7 @@ private fun T9KeyboardContent(
             if (tapRebinds) {
                 invokeKeyAction(tap, onKeyPress, callbacks.onCommitText, onGestureAction)
             } else {
+                callbacks.onBeforeT9Input?.invoke()
                 controller.onDigitPressed(digit)
             }
         }

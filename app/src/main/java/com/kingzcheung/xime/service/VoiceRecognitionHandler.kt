@@ -27,6 +27,7 @@ class VoiceRecognitionHandler(
     private val onSpectrumChanged: (FloatArray) -> Unit = {},
     /** 语音向输入框写入 composing 文本时回调（标记 composing 区域存在，供 endComposingInputBox 判断）。 */
     private val onComposingWritten: () -> Unit = {},
+    private val onComposingFinished: () -> Unit = {},
     /** manager 工厂，供测试注入 mock。 */
     private val managerFactory: (Context) -> SpeechRecognitionManager = { SpeechRecognitionManager(it) },
     /** 超时调度器，供测试注入并手动推进。 */
@@ -63,8 +64,7 @@ class VoiceRecognitionHandler(
 
     private lateinit var speechRecognitionManager: SpeechRecognitionManager
 
-    var textBeforeVoiceInput = ""
-    var textLengthBeforeVoiceInput = 0
+    var textLengthBeforeVoiceInput = -1
 
     fun initialize() {
         FileLogger.i(TAG, "Initializing speech recognition system")
@@ -144,11 +144,13 @@ class VoiceRecognitionHandler(
         finishing = false
         mainHandler.removeCallbacks(finishTimeoutRunnable)
         suppressDuplicateFinal = false
+        sessionAbandoned = false
+        awaitingShortFinal = false
+        lastPartialText = ""
         // 新会话：清掉上一会话与输入框的记账（写入文本/已消费前缀/核对标记）
         resetInputBoxBookkeeping()
 
-        textBeforeVoiceInput = getInputConnection()?.getTextBeforeCursor(1000, 0)?.toString() ?: ""
-        textLengthBeforeVoiceInput = textBeforeVoiceInput.length
+        textLengthBeforeVoiceInput = getInputConnection()?.getTextBeforeCursor(1000, 0)?.length ?: -1
 
         val providerName = resolveProviderName()
         onStateChanged(getState().copy(voicePluginName = providerName))
@@ -165,6 +167,7 @@ class VoiceRecognitionHandler(
     }
 
     fun release() {
+        abandonSession()
         if (::speechRecognitionManager.isInitialized) {
             speechRecognitionManager.release()
         }
@@ -210,7 +213,11 @@ class VoiceRecognitionHandler(
     @Volatile
     private var finishing = false
     // 输入法窗口隐藏等场景：丢弃本会话，迟到结果不得写入任何输入框
-    private var sessionAbandoned = false
+    @Volatile
+    private var sessionAbandoned = true
+    internal val hasPendingSpeech: Boolean get() = !sessionAbandoned
+    // 短语音松手时还没有中间结果。键盘已恢复，只允许补交一次最终结果。
+    private var awaitingShortFinal = false
     private var errorToast: Toast? = null
 
     private val finishTimeoutRunnable = Runnable { onFinishTimeout() }
@@ -218,10 +225,23 @@ class VoiceRecognitionHandler(
     /** 输入法隐藏/切换输入框时调用：丢弃当前会话的未识别文本，忽略迟到的最终结果 */
     fun abandonSession() {
         sessionAbandoned = true
+        awaitingShortFinal = false
         finishing = false
         mainHandler.removeCallbacks(finishTimeoutRunnable)
         lastPartialText = ""
         resetInputBoxBookkeeping()
+    }
+
+    /** 键盘继续输入前，先确认用户已看到的语音文字，再交还 composing 区。 */
+    fun takeOverForTyping() {
+        if (sessionAbandoned || suppressDuplicateFinal) return
+        if (awaitingShortFinal) {
+            abandonSession()
+            return
+        }
+        cancelPreStart()
+        sealPendingForSend()
+        finishRecognition()
     }
 
     /**
@@ -237,7 +257,8 @@ class VoiceRecognitionHandler(
      * 注意本方法不结束会话、不停止录音——由调用方继续走 endVoiceSession/onVoiceComplete。
      */
     fun sealPendingForSend() {
-        if (sessionAbandoned) return
+        if (awaitingShortFinal) abandonSession()
+        if (sessionAbandoned || suppressDuplicateFinal) return
         // 结束"收尾等待"：不再等引擎最终结果，也不留超时兜底
         finishing = false
         mainHandler.removeCallbacks(finishTimeoutRunnable)
@@ -250,7 +271,6 @@ class VoiceRecognitionHandler(
         if (sessionAbandoned) return
         val ic = getInputConnection()
         val partial = lastPartialText
-        Log.d(TAG, "commitPendingOnRelease: ic=${ic != null}, partial='$partial', suppress=$suppressDuplicateFinal")
         if (ic == null) return
         if (partial.isEmpty()) return
         // 对账用"上一次写入对应的引擎文本"，必须在清空 lastPartialText 之前做
@@ -278,14 +298,18 @@ class VoiceRecognitionHandler(
      */
     fun finishRecognition() {
         if (!::speechRecognitionManager.isInitialized) return
-        if (finishing) return
+        if (finishing || awaitingShortFinal) return
         if (sessionAbandoned) {
             speechRecognitionManager.stopRecognition()
             return
         }
-        if (lastPartialText.isEmpty()) {
-            // 无已识别文本（没说话/极短语音）：无内容可等，直接结束；
-            // 迟到的最终结果仍走正常提交路径（说了话就该上屏）
+        if (suppressDuplicateFinal || lastPartialText.isEmpty()) {
+            if (suppressDuplicateFinal) {
+                abandonSession()
+            } else {
+                awaitingShortFinal = true
+                mainHandler.postDelayed(finishTimeoutRunnable, FINISH_TIMEOUT_MS)
+            }
             speechRecognitionManager.stopRecognition()
             onVoiceComplete()
             return
@@ -300,42 +324,35 @@ class VoiceRecognitionHandler(
     }
 
     private fun onFinishTimeout() {
+        if (awaitingShortFinal) {
+            abandonSession()
+            return
+        }
         if (!finishing) return
         finishing = false
         Log.d(TAG, "finish timeout: committing partial result as fallback")
         // 超时未收到最终结果：提交已收到的部分结果兜底（会话已丢弃时内部直接跳过）
         commitPendingOnRelease()
+        abandonSession()
         onVoiceComplete()
     }
 
     private fun handleSpeechResult(text: String) {
-        Log.d(TAG, "Speech result (final): $text")
-
+        if (sessionAbandoned || suppressDuplicateFinal) return
         val wasFinishing = finishing
-        if (finishing) {
-            // 收尾中收到最终结果：取消超时兜底，正常提交完整结果
+        if (wasFinishing || awaitingShortFinal) {
+            sessionAbandoned = true
+            awaitingShortFinal = false
             finishing = false
             mainHandler.removeCallbacks(finishTimeoutRunnable)
         }
 
-        if (sessionAbandoned) {
-            sessionAbandoned = false
-            lastPartialText = ""
-            onVoiceComplete()
-            return
-        }
-
-        if (suppressDuplicateFinal) {
-            // 抬起时已提交，忽略迟到的重复最终结果
-            suppressDuplicateFinal = false
-            lastPartialText = ""
-            onVoiceComplete()
-            return
-        }
-
         val cleanText = normalizeAsrText(text)
         val ic = getInputConnection()
-        if (ic != null && cleanText.isNotEmpty() && !cleanText.startsWith("错误:")) {
+        if (ic != null && lastWrittenText.isNotEmpty() && (cleanText.isEmpty() || cleanText.startsWith("错误:"))) {
+            ic.finishComposingText()
+            onComposingFinished()
+        } else if (ic != null && cleanText.isNotEmpty() && !cleanText.startsWith("错误:")) {
             // 收尾期间应用可能已把我们上屏的内容取走（发送/清空输入框）：先对账，再按可见增量提交
             reconcileWithInputBox(ic)
             val visibleText = visibleEngineText(cleanText)
@@ -349,7 +366,7 @@ class VoiceRecognitionHandler(
         resetInputBoxBookkeeping()
 
         if (!wasFinishing) {
-            // 用户尚未松手就收到 final：流式在线插件按句回调属正常行为，该句已上屏，
+            // 短语音松手时已恢复键盘，无需再次通知。录音中的流式 final 则只结束当前句，
             // 会话继续，等松手才结束。绝不能触发 onVoiceComplete——它会把
             // isVoiceMode/voiceRecordingStarted 清零，松手时容器的停止条件
             // （isVoiceMode || isRecording）全部失效，录音线程会一直在后台运行。
@@ -361,6 +378,7 @@ class VoiceRecognitionHandler(
     // 增量语音模式：先结束 composing，再只提交增量，避免重复与整段重写。
     private fun commitFinal(ic: InputConnection, finalText: String, partial: String) {
         ic.finishComposingText()
+        onComposingFinished()
         if (partial.isNotEmpty() && finalText.startsWith(partial)) {
             val remainder = finalText.substring(partial.length)
             if (remainder.isNotEmpty()) {
@@ -375,7 +393,6 @@ class VoiceRecognitionHandler(
             }
             ic.commitText(finalText, 1)
         }
-        Log.d(TAG, "commitFinal: final='$finalText', partial='$partial'")
     }
 
     /** 会话切换/提交结束时清理与输入框的记账。 */
@@ -434,7 +451,6 @@ class VoiceRecognitionHandler(
         // "撤销语音输入"按会话开始时的框长度计算删除量，外部清空后基线要跟着落到当前框内容
         textLengthBeforeVoiceInput = onScreen.length
         lastWrittenText = ""
-        Log.d(TAG, "输入框已被外部清空/取走内容，本会话已识别文本记为已消费: '$consumedEnginePrefix'")
     }
 
     /**
@@ -446,8 +462,7 @@ class VoiceRecognitionHandler(
         val visible = if (engineText.startsWith(consumedEnginePrefix)) {
             engineText.substring(consumedEnginePrefix.length)
         } else {
-            // 引擎改写了已消费部分，无法可靠切分：整段写入以免丢内容（记日志便于真机排查）
-            Log.d(TAG, "引擎结果不再以已消费前缀开头，按整段写入: '$engineText'")
+            // 引擎改写了已消费部分，无法可靠切分：整段写入以免丢内容
             engineText
         }
         return visible.trimStart('，', '。', '、', ',', '.', '！', '？', '；', '：', ' ', '\n')
@@ -520,25 +535,24 @@ class VoiceRecognitionHandler(
     }
 
     private fun handlePartialResult(text: String) {
-        if (sessionAbandoned || suppressDuplicateFinal) return
+        if (sessionAbandoned || suppressDuplicateFinal || awaitingShortFinal) return
         // 先规整再判断重复：引擎只因空格变化重复回调时不必重写 composing
         val normalized = normalizeAsrText(text)
-        if (normalized == lastPartialText) return
+        if (normalized.isEmpty() || normalized == lastPartialText) return
 
         val ic = getInputConnection()
         // 对账必须在更新 lastPartialText 之前：判定"已消费"要用上一次写入对应的引擎文本
         if (ic != null) reconcileWithInputBox(ic)
 
         lastPartialText = normalized
-        Log.d(TAG, "Speech result (partial): $text")
 
         // 中文去掉字符间空格，英文保留词间空格；已被外部消费的前缀（如已发送内容）不再回写
         val cleanText = visibleEngineText(normalized)
         if (cleanText.isEmpty()) return
         
         if (ic != null) {
+            if (!ic.setComposingText(cleanText, 1)) return
             onComposingWritten()
-            ic.setComposingText(cleanText, 1)
             lastWrittenText = cleanText
             // 首次写入后回读一次，确认该应用确实回显 composing 文本（之后才允许做"被外部消费"判定）
             verifyInputBoxEcho(ic, cleanText)
@@ -547,41 +561,29 @@ class VoiceRecognitionHandler(
     }
 
     private fun handleSpeechStateChange(state: RecognitionState) {
-        Log.d(TAG, "Speech state changed: $state")
-        if (state == RecognitionState.LISTENING) {
-            lastPartialText = ""
-            suppressDuplicateFinal = false
-            sessionAbandoned = false
-            resetInputBoxBookkeeping()
-        }
-        // 收尾等待最终结果期间，引擎 stop 产生的 IDLE 不覆盖"正在识别..."显示
-        if (finishing && state == RecognitionState.IDLE) return
+        // 仅 startRecognition 能开启新会话，迟到的 LISTENING 不能重新允许写入。
+        if (sessionAbandoned || suppressDuplicateFinal || awaitingShortFinal) return
+        if (finishing && (state == RecognitionState.IDLE || state == RecognitionState.LISTENING)) return
         onStateChanged(getState().copy(voiceRecognitionState = state))
     }
 
     private fun handleSpeechError(error: String, userVisible: Boolean) {
-        Log.e(TAG, "Speech error: $error")
-        FileLogger.e(TAG, "Speech error: $error")
-        val wasFinishing = finishing
-        finishing = false
-        mainHandler.removeCallbacks(finishTimeoutRunnable)
-        lastPartialText = ""
-        resetInputBoxBookkeeping()
-        if (!wasFinishing) {
-            // 用户尚未松手时引擎报错：UI 经 onVoiceComplete 恢复后松手停止链即失效，
-            // 必须在这里显式停止录音（释放麦克风/引擎连接）；置抑制标志丢弃错误后
-            // 可能迟到的部分结果，避免键盘恢复后文字继续往外蹦。
-            suppressDuplicateFinal = true
-            if (::speechRecognitionManager.isInitialized) {
-                speechRecognitionManager.stopRecognition()
-            }
+        if (sessionAbandoned || suppressDuplicateFinal) return
+        FileLogger.e(TAG, "Speech recognition failed")
+        val alreadyComplete = awaitingShortFinal
+        val shouldStop = !finishing && !alreadyComplete
+        if (lastWrittenText.isNotEmpty()) {
+            getInputConnection()?.finishComposingText()
+            onComposingFinished()
         }
+        abandonSession()
+        if (shouldStop) stopRecognition()
         if (userVisible && error.isNotBlank()) {
             errorToast?.cancel()
             errorToast = Toast.makeText(context, error, Toast.LENGTH_LONG)
             errorToast?.show()
         }
-        onVoiceComplete()
+        if (!alreadyComplete) onVoiceComplete()
     }
 
     private fun handleAmplitudeUpdate(amplitude: Float) {

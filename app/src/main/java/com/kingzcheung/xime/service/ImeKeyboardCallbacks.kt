@@ -42,6 +42,7 @@ internal fun rememberImeKeyboardCallbacks(
             onKeyPress = { key, isShifted ->
                 service.keyRouter.handleKeyPress(key, isShifted)
             },
+            onBeforeT9Input = service::takeOverVoiceInput,
             onKeyPressDown = { key ->
                 // 删除键按下：开一次删除会话快照（下滑撤回删除用），必须在首次退格
                 // 派发之前（同一主线程回调内同步完成），否则首个被删字符漏记。

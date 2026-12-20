@@ -29,8 +29,8 @@ import kotlinx.coroutines.withContext
  */
 internal class ImeTextCommit(private val service: XimeInputMethodService) {
     internal fun performUndo() {
-        val currentTextBeforeCursor = service.currentInputConnection?.getTextBeforeCursor(1000, 0)?.toString() ?: ""
-        val currentLength = currentTextBeforeCursor.length
+        if (service.voiceRecognitionHandler.textLengthBeforeVoiceInput < 0) return
+        val currentLength = service.currentInputConnection?.getTextBeforeCursor(1000, 0)?.length ?: return
         
         val charsToDelete = currentLength - service.voiceRecognitionHandler.textLengthBeforeVoiceInput
         
@@ -41,8 +41,7 @@ internal class ImeTextCommit(private val service: XimeInputMethodService) {
             }
         }
         
-        service.voiceRecognitionHandler.textBeforeVoiceInput = ""
-        service.voiceRecognitionHandler.textLengthBeforeVoiceInput = 0
+        service.voiceRecognitionHandler.textLengthBeforeVoiceInput = -1
     }
     
     internal fun performSearch() {
