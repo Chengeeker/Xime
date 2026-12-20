@@ -24,6 +24,7 @@ internal data class BitwardenVaultEntry(
     val canDelete: Boolean = !deleted && unavailableReason.isEmpty(),
     val canRestore: Boolean = false,
     val uriRules: Map<String, Boolean> = emptyMap(),
+    val passwordlessUris: List<String> = emptyList(),
 ) {
     val hasUriConflict: Boolean get() = BitwardenEntryCodec.hasUriConflict(uriRules, uris)
     val canManageTrash: Boolean get() = deleted && (canDelete || canRestore)
@@ -141,10 +142,14 @@ internal object BitwardenEntryCodec {
             )
             val section = cipher.optJSONObject(sections.getValue(type)) ?: JSONObject()
             val rows = if (type == 1) uriObjects(section, key) else emptyList()
+            val values = fields.getValue(type).keys.associateWith { plain(section.stringOrEmpty(it)) }
             BitwardenVaultEntry(
                 id = cipher.getString("id"), type = type,
                 title = title, notes = plain(cipher.stringOrEmpty("notes")),
-                values = fields.getValue(type).keys.associateWith { plain(section.stringOrEmpty(it)) },
+                values = values,
+                passwordlessUris = if (type == 1 && values["password"].isNullOrEmpty()) {
+                    filteredUris(rows, forFill = true, requireChecksum = key !== userKey)
+                } else emptyList(),
                 canDelete = cipher.permitsVaultAction("delete"),
                 uris = rows.map { it.first }.filter(String::isNotBlank).distinct(),
                 uriRules = uriRules(rows, key !== userKey),
@@ -355,7 +360,11 @@ internal object BitwardenEntryCodec {
         key: BitwardenCrypto.Key,
         forFill: Boolean = false,
         requireChecksum: Boolean = false,
-    ): List<String> = uriObjects(login, key).mapNotNull { (uri, row) ->
+    ): List<String> = filteredUris(uriObjects(login, key), forFill, requireChecksum)
+
+    private fun filteredUris(
+        rows: List<Pair<String, JSONObject>>, forFill: Boolean, requireChecksum: Boolean,
+    ): List<String> = rows.mapNotNull { (uri, row) ->
         // Android only reports the origin for web forms.
         if (uri.isBlank()) return@mapNotNull null
         if (!forFill) return@mapNotNull uri

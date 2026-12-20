@@ -53,12 +53,20 @@ internal object PasswordSavePolicy {
     fun eligible(
         source: VerifiedCaller,
         username: String,
-        item: BitwardenLoginItem,
+        item: BitwardenLoginItem?,
         entry: BitwardenVaultEntry,
-    ): Boolean = accepts(source, username, item) && entry.type == 1 && !entry.archived && !entry.deleted &&
-        entry.unavailableReason.isEmpty() && entry.revision.isNotBlank() && entry.id == item.id &&
-        VaultWrite.validId(entry.id) && source.matches(entry.uris) &&
-        entry.values["username"].orEmpty() == item.username && entry.values["password"] == item.password
+    ): Boolean {
+        if (entry.type != 1 || entry.archived || entry.deleted || entry.unavailableReason.isNotEmpty() ||
+            entry.revision.isBlank() || !VaultWrite.validId(entry.id) || !source.matches(entry.uris)
+        ) return false
+        if (item == null) {
+            // Passwordless logins are excluded from Autofill. Require a positive account and URI match.
+            return username.isNotBlank() && username == entry.values["username"] &&
+                entry.values["password"] == "" && source.matches(entry.passwordlessUris)
+        }
+        return entry.id == item.id && accepts(source, username, item) &&
+            entry.values["username"].orEmpty() == item.username && entry.values["password"] == item.password
+    }
 
     fun draft(
         source: VerifiedCaller,
@@ -91,18 +99,19 @@ private suspend fun passwordSaveOptions(
     check(repo.hasSession() && repo.sessionId.value == session)
     // 复用填充索引。已禁止匹配或校验失败的网址不能成为更新入口。
     val matching = repo.unlockedItems().filter { PasswordSavePolicy.accepts(source, username, it) }.associateBy { it.id }
-    if (matching.isEmpty()) return@withContext emptyList()
+    if (matching.isEmpty() && username.isBlank()) return@withContext emptyList()
     val contents = checkNotNull(repo.vaultContents())
     check(contents.sessionId == session)
     contents.entries.mapNotNull { entry ->
-        val item = matching[entry.id] ?: return@mapNotNull null
-        if (!PasswordSavePolicy.eligible(source, username, item, entry)) return@mapNotNull null
+        if (!PasswordSavePolicy.eligible(source, username, matching[entry.id], entry)) return@mapNotNull null
+        val password = entry.values["password"].orEmpty()
+        val account = entry.values["username"].orEmpty()
         PasswordSaveChoice(
             entry.id, entry.revision,
             entry.title.takeUnless { title ->
-                item.password.isNotEmpty() && item.password in title || item.username.isNotBlank() && item.username in title
+                password.isNotEmpty() && password in title || account.isNotBlank() && account in title
             } ?: "已保存的登录",
-            PasswordSavePolicy.masked(item.username),
+            PasswordSavePolicy.masked(account),
             entry.uris.any { !source.matches(listOf(it)) },
         )
     }
@@ -116,7 +125,7 @@ private suspend fun selectedLogin(
 ): BitwardenVaultEntry? = withContext(Dispatchers.Default) {
     val repo = BitwardenVaultRepository
     val contents = repo.vaultContents()?.takeIf { it.sessionId == session } ?: return@withContext null
-    val item = repo.unlockedItems().singleOrNull { it.id == choice.id } ?: return@withContext null
+    val item = repo.unlockedItems().singleOrNull { it.id == choice.id }
     contents.entries.singleOrNull {
         it.id == choice.id && it.revision == choice.revision && PasswordSavePolicy.eligible(source, username, item, it)
     }
