@@ -86,6 +86,7 @@ fun AboutContent(
     onNavigateToStorageSpace: () -> Unit = {},
 ) {
     val uriHandler = LocalUriHandler.current
+    val pulse = dev.chengeeker.appinfo.appInfoPulse()
     val context = LocalContext.current
     var verboseLoggingEnabled by remember {
         mutableStateOf(SettingsPreferences.isVerboseLoggingEnabled(context))
@@ -114,7 +115,10 @@ fun AboutContent(
             TopAppBar(
                 title = { Text(tr(R.string.s_guanyu)) },
                 navigationIcon = {
-                    IconButton(onClick = hapticAction(onBack)) {
+                    IconButton(onClick = {
+                        pulse()
+                        onBack()
+                    }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = tr(R.string.s_fanhui)
@@ -173,7 +177,8 @@ fun AboutContent(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         androidx.compose.material3.TextButton(
-                            onClick = hapticAction {
+                            onClick = {
+                                pulse()
                                 uriHandler.openUri("https://github.com/Chengeeker/Xime/releases")
                             }
                         ) {
