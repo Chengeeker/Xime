@@ -32,7 +32,8 @@ class VaultEntryPointTest {
                     assertEquals(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS, window.decorView.importantForAutofill)
                 }
                 compose.waitUntil(5000) {
-                    compose.onAllNodesWithText(if (tab == 2) "重新生成" else "前往密码管理").fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodesWithText(if (tab == 2) "重新生成" else "前往密码管理")
+                        .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
                 }
                 compose.onNode(hasText(title) and hasClickAction().not()).assertIsDisplayed()
                 if (tab == 2) {

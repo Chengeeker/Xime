@@ -59,7 +59,10 @@ class VaultAccountScreenTest {
         }
         try {
             compose.onNodeWithText("密码生成器").performTouchInput { click() }
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("重新生成").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("重新生成")
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
             compose.onNodeWithText("用于新增登录条目").performScrollTo().assertIsNotEnabled()
             compose.onNodeWithText("重新生成").performScrollTo().performClick()
             assertFalse(BitwardenVaultRepository.status(instrumentation.targetContext).configured)

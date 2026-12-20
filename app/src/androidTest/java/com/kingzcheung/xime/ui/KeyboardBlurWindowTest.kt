@@ -53,20 +53,29 @@ class KeyboardBlurWindowTest {
                 SystemClock.sleep(260)
                 instrumentation.waitForIdleSync()
             }
+            fun contrast(shot: Bitmap, y: Int): Int {
+                val reds = (40 until shot.width - 40).map { Color.red(shot.getPixel(it, y)) }
+                return reds.max() - reds.min()
+            }
             fun capture(tag: String): Bitmap {
                 settle()
                 scenario.onActivity { assertTrue(dialog.window!!.decorView.hasWindowFocus()) }
-                val shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                val timeout = SystemClock.uptimeMillis() + 4_000
+                var shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                // 窗口获得焦点后，系统可能还在淡入。仅等基准图上方的已知色条完成合成。
+                while (tag == "before" && contrast(shot, shot.height / 3) < 220 &&
+                    SystemClock.uptimeMillis() < timeout
+                ) {
+                    shot.recycle()
+                    settle()
+                    shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                }
                 if (InstrumentationRegistry.getArguments().getString("captureKeyboard") == "true") {
                     context.openFileOutput("blur-$tag.png", 0).use {
                         shot.compress(Bitmap.CompressFormat.PNG, 100, it)
                     }
                 }
                 return shot
-            }
-            fun contrast(shot: Bitmap, y: Int): Int {
-                val reds = (40 until shot.width - 40).map { Color.red(shot.getPixel(it, y)) }
-                return reds.max() - reds.min()
             }
             scenario.onActivity { activity ->
                 activity.setContentView(Stripes(activity))
@@ -86,7 +95,8 @@ class KeyboardBlurWindowTest {
                 val height = before.height / 3
                 val inside = before.height - height / 2
                 val outside = before.height / 3
-                assertTrue(contrast(before, inside) > 170)
+                assertTrue("基准图的条纹未就绪", contrast(before, outside) >= 220)
+                assertTrue("键盘区域的原始条纹应清晰", contrast(before, inside) > 170)
                 scenario.onActivity {
                     controller.apply(GlassWindowPlan(height, 95, 18, 0.56f))
                 }
