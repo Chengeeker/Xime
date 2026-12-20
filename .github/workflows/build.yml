@@ -13,9 +13,20 @@ permissions:
 
 jobs:
   build-and-test:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.recipient != ''
+    if: github.repository == 'Chengeeker/Xime' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.recipient != ''
     runs-on: ubuntu-latest
-    
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [release, debug]
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      XIME_OFFICIAL_REPOS: "true"
+      GRADLE_OPTS: -Dorg.gradle.workers.max=3 -Dorg.gradle.internal.http.connectionTimeout=15000 -Dorg.gradle.internal.http.socketTimeout=60000
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -23,29 +34,29 @@ jobs:
           persist-credentials: false
           submodules: recursive
           fetch-depth: 0
-        
-      - name: Set up JDK 17
+
+      - name: Set up JDK 21 (Gradle daemon)
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
           cache-dependency-path: |
             gradle/libs.versions.toml
             **/*.gradle*
             **/gradle-wrapper.properties
-          
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
-        
+
       - name: Install NDK and SDK platform
         run: |
-          sdkmanager "ndk;29.0.14206865" "platforms;android-37.2" "cmake;3.30.3"
+          sdkmanager "build-tools;36.0.0" "ndk;29.0.14206865" "platforms;android-37.2" "cmake;3.30.3"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
-        
+
       - name: Install build tools
         run: |
           # ubuntu-latest 自带 cmake/ninja，仅在缺失时安装，避免 apt 镜像抖动拖垮整个 job
@@ -53,9 +64,10 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y cmake ninja-build
           fi
+          df -h .
           cmake --version | head -1
           ninja --version
-          
+
       - name: Verify MNN submodule
         # 推理后端已改为源码内嵌的 MNN 子模块（不再下载预编译的 ONNX Runtime）
         run: |
@@ -63,23 +75,35 @@ jobs:
             echo "::error::MNN 子模块缺失：checkout 必须带 submodules: recursive"
             exit 1
           fi
-        
-      - name: Cache CMake build
+
+      - name: Cache Boost
         uses: actions/cache@v6
         with:
-          path: |
-            app/.cxx
-            app/src/main/jni/boost
-            app/src/main/jni/boost-*.tar.xz
-          key: cmake-${{ runner.os }}-${{ hashFiles('app/src/main/jni/CMakeLists.txt') }}
-          restore-keys: |
-            cmake-${{ runner.os }}-
-            
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+          path: app/src/main/jni/boost
+          key: boost-${{ runner.os }}-${{ hashFiles('app/src/main/jni/cmake/Boost.cmake') }}
 
-      - name: Set up Rust (xime-plugin CLI)
+      - name: Verify build inputs
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        run: |
+          set -euo pipefail
+          test ! -f app/keystore.properties
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s' "$RECIPIENT" | base64 -d | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          openssl x509 -checkend 0 -noout -in "$RUNNER_TEMP/recipient.pem"
+          chmod +x gradlew
+          grep -Fq 'gradle-9.9.4-bin.zip' gradle/wrapper/gradle-wrapper.properties
+          printf '\n' >> gradle/wrapper/gradle-wrapper.properties
+          echo 'distributionSha256Sum=b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b' >> gradle/wrapper/gradle-wrapper.properties
+          mkdir -p app/build/rime-scheme
+          curl -fLSs --retry 3 -o app/build/rime-wubi-2.2.3.zip https://github.com/kingzcheung/rime-wubi/releases/download/2.2.3/rime-wubi-2.2.3.zip
+          echo 'bbbcbc217ddd72b69513cf18be4e59403482f0d4e85d3b6e24f64860ed30263f' > app/build/rime-scheme/2.2.3.sha256
+          echo "$(cat app/build/rime-scheme/2.2.3.sha256)  app/build/rime-wubi-2.2.3.zip" | sha256sum -c -
+
+      - name: Set up Rust for plugins, P2P and Bitwarden
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
 
       - name: Cache cargo
         uses: actions/cache@v6
@@ -87,19 +111,27 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            tools/xime-plugin/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('tools/xime-plugin/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('tools/xime-plugin/Cargo.lock', 'app/src/main/rust/xime-vault/Cargo.lock') }}
           restore-keys: |
             cargo-${{ runner.os }}-
 
       - name: Build Plugins (TS → JS)
         run: |
           cd tools/xime-plugin
-          cargo run --quiet -- build --all --plugins-dir ../../plugins --out ../../build/plugin-js
-          cargo run --quiet -- build test-fixture --out ../../build/plugin-js
+          cargo run --locked --quiet -- build --all --plugins-dir ../../plugins --out ../../build/plugin-js
+          cargo run --locked --quiet -- build test-fixture --out ../../build/plugin-js
 
-      - name: Run Unit Tests
-        run: ./gradlew :app:testDebugUnitTest :plugin-core:testDebugUnitTest :lexicon-core:test --no-daemon
+      - name: Run unit tests
+        if: matrix.variant == 'release'
+        run: |
+          ./gradlew :app:testDebugUnitTest :plugin-core:testDebugUnitTest :lexicon-core:test --no-daemon
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for module in ('app', 'plugin-core', 'lexicon-core'):
+              suites = [ET.parse(f).getroot() for f in glob.glob(module + '/build/test-results/test*/TEST-*.xml')]
+              assert suites
+              print(module, {k: sum(int(s.get(k, 0)) for s in suites) for k in ('tests', 'failures', 'errors', 'skipped')})
+          PY
 
       - name: Build P2P native libs
         # .gitignore 忽略 jniLibs，正式包必须由源码现场编译；
@@ -109,26 +141,63 @@ jobs:
       - name: Build Plugin XIPKs
         run: bash scripts/build-plugins.sh
 
-      # The personal fork does not publish branded install packages.
-      - name: Package the personal build for its recipient
+      - name: Assemble arm64 for this commit
         env:
-          RECIPIENT: ${{ inputs.recipient }}
+          VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          printf '%s' "$RECIPIENT" | base64 -d | openssl x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
-          ./gradlew :app:assembleRelease --no-daemon
-          files=(app/build/outputs/apk/release/*arm64-v8a*.apk)
-          test "${#files[@]}" -eq 1
-          test -s "${files[0]}"
-          sha256sum "${files[0]}"
-          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "${files[0]}" \
-            -out "$RUNNER_TEMP/app.cms" -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep
-          test -s "$RUNNER_TEMP/app.cms"
+          if [[ "$VARIANT" == release ]]; then
+            ./gradlew :app:assembleRelease --no-daemon
+          else
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+          fi
+          grep -F "GIT_HASH = \"$(git rev-parse --short HEAD)\"" "app/build/generated/source/buildConfig/$VARIANT/com/kingzcheung/xime/BuildConfig.java"
+          df -h .
 
-      - name: Upload the encrypted personal build
+      - name: Check Bitwarden SDK interoperability
+        if: matrix.variant == 'release'
+        run: cargo test --manifest-path app/build/xime-bitwarden/xime-vault/Cargo.toml --locked --lib
+
+      # This fork never uploads a plaintext APK or receives the device signing key.
+      - name: Verify and encrypt personal APKs
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          seal() {
+            local src="$1" name="$2"
+            test -s "$src"
+            sha256sum "$src" | tee /dev/stderr | cut -d " " -f 1 > "$RUNNER_TEMP/$name.sha256"
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$src" \
+              -out "$RUNNER_TEMP/$name.cms" -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep
+            test -s "$RUNNER_TEMP/$name.cms"
+          }
+          files=(app/build/outputs/apk/"$VARIANT"/*arm64-v8a*.apk)
+          test "${#files[@]}" -eq 1
+          unzip -Z1 "${files[0]}" | grep '^lib/' > "$RUNNER_TEMP/libraries"
+          grep -Fx 'lib/arm64-v8a/libxime_vault.so' "$RUNNER_TEMP/libraries"
+          grep -Fx 'lib/arm64-v8a/libxime_p2p_jni.so' "$RUNNER_TEMP/libraries"
+          if grep -v '^lib/arm64-v8a/' "$RUNNER_TEMP/libraries"; then exit 1; fi
+          if [[ "$VARIANT" == release ]]; then
+            seal "${files[0]}" app
+          else
+            seal "${files[0]}" debug
+            tests=(app/build/outputs/apk/androidTest/debug/*.apk)
+            test "${#tests[@]}" -eq 1
+            seal "${tests[0]}" test
+          fi
+
+      - name: Upload encrypted personal build
         uses: actions/upload-artifact@v7
         with:
-          name: private-arm64
-          path: ${{ runner.temp }}/app.cms
+          name: ${{ matrix.variant == 'release' && 'private-arm64' || 'private-arm64-tests' }}
+          path: |
+            ${{ runner.temp }}/app.cms
+            ${{ runner.temp }}/app.sha256
+            ${{ runner.temp }}/debug.cms
+            ${{ runner.temp }}/debug.sha256
+            ${{ runner.temp }}/test.cms
+            ${{ runner.temp }}/test.sha256
+          compression-level: 0
           if-no-files-found: error
           retention-days: 1
