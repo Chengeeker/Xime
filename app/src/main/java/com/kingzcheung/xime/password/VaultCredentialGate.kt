@@ -15,7 +15,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun VaultCredentialGate(onCancel: () -> Unit, content: @Composable (sessionId: Long) -> Unit) {
+internal fun VaultCredentialGate(
+    onCancel: () -> Unit,
+    onAuthenticated: (Long) -> Unit = {},
+    content: @Composable (sessionId: Long) -> Unit,
+) {
     val repo = BitwardenVaultRepository
     val context = LocalContext.current.applicationContext
     val activity = LocalActivity.current
@@ -29,18 +33,23 @@ internal fun VaultCredentialGate(onCancel: () -> Unit, content: @Composable (ses
         try { repo.resumeSession(context) } finally { busy = false }
     }
     if (lifecycle < Lifecycle.State.STARTED) return
-    val status = repo.status(context)
+    val observedSession = session
+    val status = remember(observedSession, busy) { repo.status(context) }
     if (!account.configured || account.email != status.email || account.serverUrl != status.serverUrl) {
         LaunchedEffect(Unit) { onCancel() }
         return
     }
     fun authenticate(operation: suspend () -> BitwardenOperation) {
         if (busy || session != repo.sessionId.value || lifecycle != Lifecycle.State.RESUMED) return
+        val initialSession = session
         busy = true
         error = ""
         scope.launch {
             try {
                 val result = operation()
+                if (result is BitwardenOperation.Success && repo.hasSession() && repo.sessionId.value == initialSession + 1L) {
+                    onAuthenticated(repo.sessionId.value)
+                }
                 error = (result as? BitwardenOperation.Failure)?.message.orEmpty()
             } catch (e: CancellationException) {
                 throw e
@@ -50,8 +59,8 @@ internal fun VaultCredentialGate(onCancel: () -> Unit, content: @Composable (ses
         }
     }
     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-        if (status.unlocked && session == repo.sessionId.value && !busy) {
-            key(session) { content(session) }
+        if (status.unlocked && observedSession == repo.sessionId.value && !busy) {
+            key(observedSession) { content(observedSession) }
         } else {
             Scaffold { insets ->
                 Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding(), Alignment.TopCenter) {

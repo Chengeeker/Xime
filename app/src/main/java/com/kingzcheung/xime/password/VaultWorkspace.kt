@@ -285,6 +285,7 @@ internal fun VaultWorkspace(
     onSave: (BitwardenVaultEntry) -> Unit,
     onTrash: (BitwardenVaultEntry) -> Unit,
     onRecycle: (BitwardenVaultEntry, Boolean) -> Unit,
+    onRemoveKey: (BitwardenVaultEntry, VaultKeySummary) -> Unit = { _, _ -> },
     onBiometric: (() -> Unit)? = null,
 ) = key(state.generation) {
     var editSession by remember { mutableIntStateOf(0) }
@@ -304,6 +305,13 @@ internal fun VaultWorkspace(
     val draft = state.draft
     var recycle by remember(current, detail) { mutableStateOf<RecycleRequest?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { recycle = null }
+    fun removeKey(entry: BitwardenVaultEntry, key: VaultKeySummary) {
+        if (active && state.unlocked && !state.busy && generation == state.generation &&
+            state.contents === current && state.viewingEntry === entry && state.draft == null &&
+            !state.checkBeforeRetry && current?.entries?.any { it === entry } == true &&
+            entry.passkeys.any { it === key } && owner.lifecycle.currentState == Lifecycle.State.RESUMED
+        ) onRemoveKey(entry, key)
+    }
     fun canRecycle(entry: BitwardenVaultEntry): Boolean = active && state.unlocked && !state.busy &&
         generation == state.generation && state.contents === current && state.viewingEntry === entry &&
         state.draft == null && entry.deleted && entry.canManageTrash && !state.checkBeforeRetry &&
@@ -512,7 +520,8 @@ internal fun VaultWorkspace(
                     Box(Modifier.fillMaxSize().windowInsetsPadding(horizontal).clipToBounds()) {
                         VaultSheet(detail.takeUnless { split }, covered = draft != null) { shown, visible ->
                             key(shown.id) {
-                                VaultEntryDetails(shown, current?.folders?.get(shown.folderId).orEmpty(), body, visible, state.busy) {
+                                VaultEntryDetails(shown, current?.folders?.get(shown.folderId).orEmpty(), body, visible, state.busy,
+                                    onRemoveKey = { removeKey(shown, it) }) {
                                     requestRecycle(shown, it)
                                 }
                             }
@@ -626,7 +635,7 @@ internal fun VaultWorkspace(
                                         } else if (page == tab) {
                                             key(detail.id) {
                                                 VaultEntryDetails(detail, current?.folders?.get(detail.folderId).orEmpty(), body,
-                                                    draft == null, state.busy) { requestRecycle(detail, it) }
+                                                    draft == null, state.busy, onRemoveKey = { removeKey(detail, it) }) { requestRecycle(detail, it) }
                                             }
                                         }
                                     }

@@ -21,7 +21,10 @@ internal data class BitwardenVaultEntry(
     val archived: Boolean = false,
     val deleted: Boolean = false,
     val canManageTrash: Boolean = false,
+    val passkeys: List<VaultKeySummary> = emptyList(),
 )
+
+internal data class VaultKeySummary(val id: String, val rpId: String, val account: String, val date: String)
 
 internal object BitwardenEntryCodec {
     val typeNames = mapOf(1 to "登录", 2 to "安全笔记", 3 to "支付卡", 4 to "身份", 5 to "SSH 密钥", 6 to "银行账户", 7 to "驾照", 8 to "护照")
@@ -137,6 +140,9 @@ internal object BitwardenEntryCodec {
                 title = title, notes = plain(cipher.stringOrEmpty("notes")),
                 values = fields.getValue(type).keys.associateWith { plain(section.stringOrEmpty(it)) },
                 uris = if (type == 1) readUris(section, key) else emptyList(),
+                passkeys = if (type == 1) BitwardenPasskeys.metadata(cipher, userKey).map {
+                    VaultKeySummary(it.credentialId, it.rpId, it.userName.ifBlank { it.userDisplayName }, it.createdAt.take(10))
+                } else emptyList(),
                 folderId = cipher.stringOrEmpty("folderId"),
                 favorite = cipher.optBoolean("favorite"), revision = cipher.stringOrEmpty("revisionDate"),
             )
@@ -300,8 +306,15 @@ internal object BitwardenEntryCodec {
         forFill: Boolean = false,
         requireChecksum: Boolean = false,
     ): List<String> = uriObjects(login, key).mapNotNull { (uri, row) ->
-        if (forFill && (row.optInt("match", 0) == 5 ||
-                requireChecksum && row.stringOrEmpty("uriChecksum").isBlank())) null else uri
+        // Android only reports the origin for web forms.
+        if (!forFill) return@mapNotNull uri
+        if (requireChecksum && row.stringOrEmpty("uriChecksum").isBlank()) return@mapNotNull null
+        when (if (row.isNull("match")) 0 else row.optInt("match", -1)) {
+            0, 1 -> uri
+            2 -> uri.takeIf { it.startsWith("androidapp://") || CredentialOrigins.savedOrigin(it) == it }
+            3 -> uri.takeIf { it.startsWith("androidapp://") }
+            else -> null
+        }
     }.distinct()
 
     fun itemKey(cipher: JSONObject, userKey: BitwardenCrypto.Key): BitwardenCrypto.Key =

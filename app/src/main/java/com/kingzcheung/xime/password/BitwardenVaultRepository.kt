@@ -153,6 +153,15 @@ internal object VaultWrite {
                 }
                 if (modifyLogin != null) {
                     require(entry.type == 1)
+                    if (original != null) {
+                        val source = BitwardenEntryCodec.structured(original)
+                        val latest = requireNotNull(BitwardenEntryCodec.decode(source, key))
+                        require(latest.copy(revision = entry.revision) == entry)
+                        body.put("login", JSONObject(source.getJSONObject("login").toString()))
+                        for (field in listOf("name", "notes", "favorite", "folderId", "passwordHistory")) {
+                            if (source.has(field)) body.put(field, source.get(field)) else body.remove(field)
+                        }
+                    }
                     modifyLogin(body, key)
                 }
                 if (original == null) VaultChange("POST", "/ciphers", body) else VaultChange("PUT", path, body)
@@ -201,7 +210,10 @@ internal object VaultWrite {
             for (i in 0 until expected.length()) {
                 val before = expected.getJSONObject(i)
                 val after = actual.getJSONObject(i)
-                for (name in listOf("credentialId", "keyValue", "rpId", "userHandle", "counter")) {
+                for (name in listOf(
+                    "credentialId", "keyType", "keyAlgorithm", "keyCurve", "keyValue",
+                    "rpId", "rpName", "userHandle", "userName", "userDisplayName", "counter", "discoverable",
+                )) {
                     require(before.stringOrEmpty(name) == after.stringOrEmpty(name))
                 }
             }
@@ -678,6 +690,220 @@ object BitwardenVaultRepository {
         } finally { snapshot.second.clear() }
     }
 
+    internal class PasskeyItem(
+        val itemId: String,
+        val revision: String,
+        val info: BitwardenPasskeys.Info,
+    )
+
+    internal class PasskeyResult(
+        val operation: BitwardenOperation,
+        val responseJson: String? = null,
+        val excluded: Boolean = false,
+    )
+
+    private suspend fun <T : Any> readPasskeySnapshot(
+        expectedSessionId: Long,
+        read: (JSONObject, Key) -> T,
+    ): T? = vaultOperation {
+        val (key, raw) = synchronized(this) {
+            val active = sessionKey ?: return@vaultOperation null
+            val snapshot = sessionSync ?: return@vaultOperation null
+            if (sessionId.value != expectedSessionId) return@vaultOperation null
+            Key(active.encryption.copyOf(), active.mac.copyOf()) to snapshot
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            val value = read(JSONObject(raw), key)
+            currentCoroutineContext().ensureActive()
+            value.takeIf { hasSession() && sessionId.value == expectedSessionId }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } finally {
+            key.clear()
+        }
+    }
+
+    private fun syncedPasskeys(
+        sync: JSONObject,
+        key: Key,
+        itemId: String? = null,
+        includeArchived: Boolean = false,
+    ): Sequence<PasskeyItem> = sequence {
+        val ciphers = sync.getJSONArray("ciphers")
+        for (index in 0 until ciphers.length()) {
+            val raw = ciphers.optJSONObject(index) ?: continue
+            if (raw.optInt("type") != 1 || !raw.isNull("organizationId") || raw.isTrashed()) continue
+            val id = raw.stringOrEmpty("id")
+            if ((itemId != null && id != itemId) || !VaultWrite.validId(id)) continue
+            val revision = raw.stringOrEmpty("revisionDate")
+            val records = try {
+                BitwardenPasskeys.metadata(BitwardenEntryCodec.structured(raw), key, includeArchived)
+            } catch (_: Exception) {
+                continue
+            }
+            for (info in records) {
+                if (!includeArchived && info.counter > 0 &&
+                    (revision.isEmpty() || !raw.optBoolean("edit", true))) continue
+                yield(PasskeyItem(id, revision, info))
+            }
+        }
+    }
+
+    internal suspend fun passkeys(
+        expectedSessionId: Long,
+        request: BitwardenPasskeys.Assertion? = null,
+        itemId: String? = null,
+    ): List<PasskeyItem> = readPasskeySnapshot(expectedSessionId) { sync, key ->
+        syncedPasskeys(sync, key, itemId).filter { request == null || request.matches(it.info) }.toList()
+    }.orEmpty()
+
+    private fun syncedLogin(sync: JSONObject, itemId: String, revision: String?): JSONObject {
+        require(VaultWrite.validId(itemId))
+        val ciphers = sync.getJSONArray("ciphers")
+        val raw = (0 until ciphers.length()).asSequence().mapNotNull { ciphers.optJSONObject(it) }
+            .single { it.stringOrEmpty("id") == itemId }
+        require(raw.optInt("type") == 1 && raw.isNull("organizationId") && !raw.isTrashed())
+        require(revision == null || revision == raw.stringOrEmpty("revisionDate"))
+        return BitwardenEntryCodec.structured(raw)
+    }
+
+    private fun editableLogin(cipher: JSONObject, key: Key): BitwardenVaultEntry {
+        val entry = requireNotNull(BitwardenEntryCodec.decode(cipher, key))
+        require(entry.type == 1 && entry.revision.isNotBlank() && entry.unavailableReason.isEmpty())
+        VaultWrite.validateRemote(entry, VaultMutation.Save, cipher)
+        return entry
+    }
+
+    private fun stalePasskey() =
+        BitwardenOperation.Failure("通行密钥不可用或密码库已变化，请解锁、同步后重新选择。")
+
+    private suspend fun finishPasskey(
+        expectedSessionId: Long,
+        operation: BitwardenOperation,
+        response: String?,
+    ): PasskeyResult {
+        currentCoroutineContext().ensureActive()
+        if (operation !is BitwardenOperation.Success) return PasskeyResult(operation)
+        if (response == null || sessionId.value != expectedSessionId || !hasSession()) {
+            return PasskeyResult(BitwardenOperation.Failure("密码库状态已变化，请先同步检查。", applied = true))
+        }
+        return PasskeyResult(operation, response)
+    }
+
+    internal suspend fun createPasskey(
+        context: Context,
+        expectedSessionId: Long,
+        request: BitwardenPasskeys.Creation,
+        origin: String,
+        clientDataHash: ByteArray?,
+        userVerified: Boolean,
+        androidPackageName: String? = null,
+        target: BitwardenVaultEntry? = null,
+    ): PasskeyResult {
+        if (!userVerified) return PasskeyResult(BitwardenOperation.Failure("请先完成身份验证。"))
+        val entry = if (target == null) {
+            BitwardenVaultEntry(
+                title = request.rpId,
+                values = mapOf("username" to request.userName),
+                uris = listOf("https://" + request.rpId),
+            )
+        } else {
+            readPasskeySnapshot(expectedSessionId) { sync, key ->
+                require(target.type == 1 && target.revision.isNotBlank())
+                editableLogin(syncedLogin(sync, target.id, target.revision), key)
+            } ?: return PasskeyResult(stalePasskey())
+        }
+        var excluded = false
+        var response: String? = null
+        val operation = mutateEntry(
+            context, entry, VaultMutation.Save, expectedSessionId,
+            modifyLogin = { body, key ->
+                val login = body.getJSONObject("login")
+                require(login.isNull("fido2Credentials") || login.getJSONArray("fido2Credentials").length() == 0)
+                response = BitwardenPasskeys.create(
+                    request, origin, clientDataHash, userVerified, body, key, androidPackageName,
+                )
+            },
+            checkPasskeyExclusions = if (request.excludeIds.isEmpty()) null else { sync, key ->
+                excluded = syncedPasskeys(sync, key, includeArchived = true).any { request.excludes(it.info) }
+                excluded
+            },
+        )
+        if (excluded) return PasskeyResult(operation, excluded = true)
+        return finishPasskey(expectedSessionId, operation, response)
+    }
+
+    private class SigningPlan(
+        val entry: BitwardenVaultEntry? = null,
+        val counter: Long = 0L,
+        val local: PasskeyResult? = null,
+    )
+
+    internal suspend fun signPasskey(
+        context: Context,
+        expectedSessionId: Long,
+        request: BitwardenPasskeys.Assertion,
+        origin: String,
+        clientDataHash: ByteArray?,
+        userVerified: Boolean,
+        itemId: String,
+        credentialId: String,
+        androidPackageName: String? = null,
+        expectedRevision: String? = null,
+    ): PasskeyResult {
+        if (!userVerified) return PasskeyResult(BitwardenOperation.Failure("请先完成身份验证。"))
+        val plan = readPasskeySnapshot(expectedSessionId) { sync, key ->
+            val cipher = syncedLogin(sync, itemId, expectedRevision)
+            val info = BitwardenPasskeys.metadata(cipher, key).single { it.credentialId == credentialId }
+            require(request.matches(info))
+            if (info.counter == 0L) {
+                val response = BitwardenPasskeys.sign(
+                    request, origin, clientDataHash, userVerified, cipher, key, credentialId, androidPackageName,
+                )
+                val ciphers = sync.getJSONArray("ciphers")
+                val count = (0 until ciphers.length()).count { ciphers.optJSONObject(it)?.isTrashed() == false }
+                SigningPlan(local = PasskeyResult(BitwardenOperation.Success(count), response))
+            } else {
+                SigningPlan(entry = editableLogin(cipher, key), counter = info.counter)
+            }
+        } ?: return PasskeyResult(stalePasskey())
+        plan.local?.let {
+            return if (hasSession() && sessionId.value == expectedSessionId) it else PasskeyResult(stalePasskey())
+        }
+        val entry = plan.entry ?: return PasskeyResult(stalePasskey())
+        var response: String? = null
+        val operation = saveEntry(context, entry, expectedSessionId) { body, key ->
+            val current = BitwardenPasskeys.metadata(body, key).single { it.credentialId == credentialId }
+            require(plan.counter > 0 && current.counter == plan.counter && request.matches(current))
+            response = BitwardenPasskeys.sign(
+                request, origin, clientDataHash, userVerified, body, key, credentialId, androidPackageName,
+                persistCounter = true,
+            )
+        }
+        return finishPasskey(expectedSessionId, operation, response)
+    }
+
+    internal suspend fun removePasskey(
+        context: Context,
+        expectedSessionId: Long,
+        itemId: String,
+        credentialId: String,
+        expectedRevision: String,
+    ): BitwardenOperation {
+        val entry = readPasskeySnapshot(expectedSessionId) { sync, key ->
+            require(expectedRevision.isNotBlank())
+            val cipher = syncedLogin(sync, itemId, expectedRevision)
+            BitwardenPasskeys.metadata(cipher, key).single { it.credentialId == credentialId }
+            editableLogin(cipher, key)
+        } ?: return stalePasskey()
+        return saveEntry(context, entry, expectedSessionId) { body, key ->
+            BitwardenPasskeys.remove(body, key, credentialId)
+        }
+    }
+
     internal suspend fun saveEntry(
         context: Context,
         entry: BitwardenVaultEntry,
@@ -709,6 +935,7 @@ object BitwardenVaultRepository {
         action: VaultMutation,
         expectedSessionId: Long,
         modifyLogin: ((JSONObject, Key) -> Unit)? = null,
+        checkPasskeyExclusions: ((JSONObject, Key) -> Boolean)? = null,
     ): BitwardenOperation = vaultOperation {
         val (originalKey, key, current) = synchronized(this) {
             val active = sessionKey
@@ -736,6 +963,19 @@ object BitwardenVaultRepository {
                 profile.stringOrEmpty("key") != encryptedKey) {
                 return@vaultOperation BitwardenOperation.Failure("账户或加密密钥已变化，请重新连接账户。修改尚未上传。")
             }
+            if (checkPasskeyExclusions != null) {
+                require(action == VaultMutation.Save && entry.type == 1 && modifyLogin != null)
+                currentCoroutineContext().ensureActive()
+                val excluded = checkPasskeyExclusions(snapshot, key) || run {
+                    val latest = JSONObject(requestSync(endpoints, token))
+                    val owner = latest.getJSONObject("profile")
+                    require(owner.getString("id") == accountId && owner.stringOrEmpty("key") == encryptedKey)
+                    checkPasskeyExclusions(latest, key)
+                }
+                if (excluded) {
+                    return@vaultOperation BitwardenOperation.Failure("该网站的通行密钥已存在，请使用已有通行密钥登录。")
+                }
+            }
             val original = if (entry.id.isEmpty()) null else {
                 require(VaultWrite.validId(entry.id))
                 val cached = snapshot.getJSONArray("ciphers")
@@ -751,6 +991,7 @@ object BitwardenVaultRepository {
             }
             val change = VaultWrite.prepare(action, entry, original, key, accountId, keyId, modifyLogin)
             val request = writeRequest(endpoints.api + change.path, token, change.method, change.body?.toString())
+            currentCoroutineContext().ensureActive()
             check(sessionKey === originalKey && sessionId.value == expectedSessionId)
             sent = true
             val receipt = executeVaultRequest(request)
@@ -781,6 +1022,8 @@ object BitwardenVaultRepository {
                 403 -> "当前账户无权修改此条目。"
                 else -> "Bitwarden 操作失败（HTTP ${error.statusCode}），请检查服务版本和条目格式。"
             })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             when {
                 applied -> BitwardenOperation.Failure("服务器已接受操作，但未通过同步核对。请先同步检查，避免重复提交。", applied = true)

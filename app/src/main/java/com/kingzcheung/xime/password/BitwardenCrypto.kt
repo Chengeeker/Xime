@@ -130,6 +130,8 @@ internal object BitwardenCrypto {
 
     fun looksEncrypted(value: String): Boolean = value.substringBefore('.').toIntOrNull().let { it == 0 || it == 2 }
 
+    internal fun decryptBytes(value: String, key: Key): ByteArray = decrypt(value, key)
+
     private fun decrypt(value: String, key: Key): ByteArray {
         require(value.length <= 1_048_576) { "Bitwarden cipher is too large" }
         val firstDot = value.indexOf('.')

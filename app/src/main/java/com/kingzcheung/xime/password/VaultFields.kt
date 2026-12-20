@@ -75,9 +75,27 @@ private fun EntryFields(padding: PaddingValues, content: androidx.compose.founda
 
 @Composable
 internal fun VaultEntryDetails(entry: BitwardenVaultEntry, folder: String, padding: PaddingValues, active: Boolean = true,
-    busy: Boolean = false, onRecycle: (Boolean) -> Unit = {},
+    busy: Boolean = false, onRemoveKey: (VaultKeySummary) -> Unit = {}, onRecycle: (Boolean) -> Unit = {},
 ) {
     val type = BitwardenEntryCodec.typeNames[entry.type] ?: "其他类型"
+    var removal by remember(entry, active) { mutableStateOf<VaultKeySummary?>(null) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { removal = null }
+    removal?.let { key ->
+        AlertDialog(
+            onDismissRequest = { removal = null },
+            title = { Text("移除通行密钥？") },
+            text = { Text("将从 Bitwarden 永久移除 " + key.rpId + " 的这枚通行密钥，保留登录条目。请先确认你还有其他登录方式。") },
+            confirmButton = {
+                TextButton(onClick = hapticAction {
+                    if (removal === key && active && !busy) {
+                        removal = null
+                        onRemoveKey(key)
+                    }
+                }) { Text("确认移除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = hapticAction { removal = null }) { Text("取消") } },
+        )
+    }
     var revealed by remember(entry.id, entry.revision, active) { mutableStateOf<String?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { revealed = null }
     fun toggle(field: String) { if (active) revealed = if (revealed == field) null else field }
@@ -110,6 +128,21 @@ internal fun VaultEntryDetails(entry: BitwardenVaultEntry, folder: String, paddi
         if (entry.unavailableReason.isNotEmpty()) {
             item { Text(entry.unavailableReason, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             return@EntryFields
+        }
+        if (entry.passkeys.isNotEmpty()) item {
+            FieldsGroup("通行密钥") {
+                entry.passkeys.forEachIndexed { index, key ->
+                    if (index != 0) HorizontalDivider()
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(key.rpId, style = MaterialTheme.typography.titleMedium)
+                        if (key.account.isNotBlank()) Text(key.account)
+                        if (key.date.isNotBlank()) Text("创建于 " + key.date, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = hapticAction { removal = key }, enabled = active && !busy) {
+                            Text("移除通行密钥", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
         }
         val fields = BitwardenEntryCodec.fields[entry.type].orEmpty().filterKeys { !entry.values[it].isNullOrEmpty() }
         if (fields.isNotEmpty()) item {

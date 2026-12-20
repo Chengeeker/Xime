@@ -572,12 +572,12 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                         SettingsItem(
                             icon = Icons.Outlined.Password,
                             title = "启用 Xime 自动填充与凭据服务",
-                            subtitle = "在系统设置中选择 Xime，Android 14 及以上可提供密码凭据",
+                            subtitle = "在系统设置中选择 Xime，Android 14 及以上可提供密码和通行密钥",
                             onClick = ::openProviderSettings,
                             showArrow = true,
                         )
                         Text(
-                            "支持 Bitwarden 登录条目的密码填充，暂不支持通行密钥。",
+                            "在支持的应用和浏览器中创建、使用通行密钥。创建后将加密保存到个人 Bitwarden 密码库。",
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

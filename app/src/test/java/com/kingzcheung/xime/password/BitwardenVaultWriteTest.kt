@@ -224,6 +224,10 @@ class BitwardenVaultWriteTest {
                 BitwardenCrypto.decryptString(row.getString("uriChecksum"), itemKey))
             fun fillUris() = BitwardenVaultRepository.decodeItems(sync(saved).toString(), key).single().uris
             assertEquals(login.uris, fillUris())
+            for (mode in listOf(3, 4, 5, 7)) {
+                row.put("match", mode)
+                assertTrue(fillUris().isEmpty())
+            }
             row.put("match", 5)
             assertTrue(fillUris().isEmpty())
             row.put("match", 0)
@@ -293,5 +297,66 @@ class BitwardenVaultWriteTest {
             assertEquals("wrapped", BitwardenVaultRepository.encryptedAccountKey(token))
         }
         assertEquals("", BitwardenVaultRepository.encryptedAccountKey(JSONObject()))
+    }
+
+    @Test fun passkeyWritesPreserveOtherFieldsAndRequireReadbackOfTheNewCounter() {
+        val origin = "https://example.com"
+        val challenge = "AQIDBAUGBwgJCgsMDQ4PEA"
+        val source = save(login).body!!.saved()
+        val original = source.getJSONObject("login").put("unknownField", "preserve")
+        val initialPassword = original.getString("password")
+        val firstUri = original.getJSONArray("uris").getJSONObject(0)
+        val initialChecksum = firstUri.getString("uriChecksum")
+        fun mutate(current: JSONObject, change: (JSONObject, BitwardenCrypto.Key) -> Unit): VaultChange =
+            VaultWrite.prepare(VaultMutation.Save, entry(current), current, key, account, keyId, change)
+        fun verified(current: JSONObject, change: VaultChange): JSONObject {
+            val next = change.body!!.saved()
+            VaultWrite.validateSync(VaultMutation.Save, entry(current), change, next, sync(next), key)
+            val section = next.getJSONObject("login")
+            assertEquals(initialPassword, section.getString("password"))
+            assertEquals(initialChecksum, section.getJSONArray("uris").getJSONObject(0).getString("uriChecksum"))
+            assertEquals("preserve", section.getString("unknownField"))
+            return next
+        }
+        fun add(current: JSONObject, handle: String): JSONObject {
+            val options = BitwardenPasskeys.parseCreate(
+                """{"rp":{"id":"example.com"},"user":{"id":"$handle","name":"test"},
+                    "challenge":"$challenge","pubKeyCredParams":[{"alg":-7,"type":"public-key"}],
+                    "authenticatorSelection":{"residentKey":"required"}}""",
+            )
+            return verified(current, mutate(current) { cipher, userKey ->
+                BitwardenPasskeys.create(options, origin, null, true, cipher, userKey)
+            })
+        }
+        val first = add(source, "AQ")
+        val both = add(first, "Ag")
+        assertEquals(0, BitwardenPasskeys.metadata(source, key).size)
+        assertEquals(1, BitwardenPasskeys.metadata(first, key).size)
+        val (one, two) = BitwardenPasskeys.metadata(both, key)
+        val itemKey = BitwardenEntryCodec.itemKey(both, key)
+        try {
+            both.getJSONObject("login").getJSONArray("fido2Credentials").getJSONObject(1)
+                .put("counter", BitwardenCrypto.encryptString("8", itemKey))
+        } finally {
+            if (itemKey !== key) itemKey.clear()
+        }
+        val options = BitwardenPasskeys.parseGet("""{"rpId":"example.com","challenge":"$challenge"}""")
+        val signed = mutate(both) { cipher, userKey ->
+            BitwardenPasskeys.sign(options, origin, null, true, cipher, userKey, two.credentialId, persistCounter = true)
+        }
+        reject { VaultWrite.validateSync(VaultMutation.Save, entry(both), signed, both, sync(both), key) }
+        val updated = verified(both, signed)
+        val counters = BitwardenPasskeys.metadata(updated, key).map { it.counter }
+        assertEquals(listOf(0L, 9L), counters)
+        val remaining = verified(updated, mutate(updated) { cipher, userKey ->
+            BitwardenPasskeys.remove(cipher, userKey, one.credentialId)
+        })
+        assertEquals(two.credentialId, BitwardenPasskeys.metadata(remaining, key).single().credentialId)
+        reject { mutate(remaining) { cipher, userKey -> BitwardenPasskeys.remove(cipher, userKey, one.credentialId) } }
+        val without = verified(remaining, mutate(remaining) { cipher, userKey ->
+            BitwardenPasskeys.remove(cipher, userKey, two.credentialId)
+        })
+        assertTrue(BitwardenPasskeys.metadata(without, key).isEmpty())
+        assertEquals(entry(source), entry(without))
     }
 }

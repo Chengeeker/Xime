@@ -222,6 +222,11 @@ class BitwardenVaultActivity : ComponentActivity() {
                     onLock = { state.lock(app) },
                     onSave = { entry -> state.operate(app, "已保存到 Bitwarden", true) { repo.saveEntry(app, entry, session) } },
                     onTrash = { entry -> state.operate(app, "已移入回收站", true) { repo.trashEntry(app, entry, session) } },
+                    onRemoveKey = { entry, key ->
+                        state.operate(app, "已移除通行密钥", true) {
+                            repo.removePasskey(app, session, entry.id, key.id, entry.revision)
+                        }
+                    },
                     onRecycle = { entry, erase ->
                         state.operate(app, if (erase) "已永久删除" else "已恢复条目", true) {
                             if (erase) repo.deletePermanently(app, entry, session)
