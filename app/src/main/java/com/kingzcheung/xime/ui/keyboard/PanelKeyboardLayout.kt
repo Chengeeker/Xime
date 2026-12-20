@@ -319,7 +319,8 @@ private fun PanelKeyCell(id: String, env: QwertyRowEnv, modifier: Modifier = Mod
         KeyButton(
             text = commit,
             onClick = { dispatchKeyActionOrPress(tap, commit, env.onKeyPress, env.onCommitText, env.onGestureAction) },
-            backgroundColor = style.background ?: env.keyBackgroundColor,
+            backgroundColor = style.background
+                ?: LocalKeycaps.current.letterFill(env.keyBackgroundColor, style.textColor ?: env.keyTextColor),
             textColor = style.textColor ?: env.keyTextColor,
             modifier = modifier,
             fontSize = env.fontSize,

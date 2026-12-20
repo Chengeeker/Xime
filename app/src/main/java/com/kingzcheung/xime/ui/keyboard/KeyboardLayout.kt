@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -63,6 +64,7 @@ import com.kingzcheung.xime.settings.KeyAction
 import com.kingzcheung.xime.settings.KeyBinding
 import com.kingzcheung.xime.settings.KeyboardKeyConfig
 import com.kingzcheung.xime.settings.KeyboardRow
+import com.kingzcheung.xime.settings.KeyboardRowsLayout
 import com.kingzcheung.xime.settings.KeysConfigHelper
 import com.kingzcheung.xime.settings.RowAlign
 import com.kingzcheung.xime.keyboard.GestureAction
@@ -167,9 +169,8 @@ fun KeyboardLayout(
     val specialKeyBackgroundColor = palette.specialKeyBackgroundColor
     val specialKeyTextColor = palette.specialKeyTextColor
     val bubbleBgColor = palette.bubbleBgColor
-    val kbKey = KeysConfigHelper.getKeyboardKeyConfig()
     val shadowParams = resolveKeyboardShadowParams()
-    val shadowEnabled = shadowParams.enabled && !LocalGboardStyle.current
+    val shadowEnabled = shadowParams.enabled
     val shadowElevation = shadowParams.elevation
     val shadowShapeRadius = shadowParams.shapeRadius
     val schemaName = uiState.schemaName
@@ -183,9 +184,7 @@ fun KeyboardLayout(
     var keyBubbleEnabled by remember { mutableStateOf(SettingsPreferences.isKeyBubbleEnabled(context)) }
     // 保留上游的行布局参数，同时应用用户的表情键开关。
     val rowsLayout = KeysConfigHelper.getRowsLayout(isAsciiMode)
-    val keyRows = if (emojiKeyEnabled) rowsLayout.rows else rowsLayout.rows.mapNotNull { row ->
-        row.copy(keys = row.keys.filterNot { it == "emoji" }).takeIf { it.keys.isNotEmpty() }
-    }
+    val keyRows = remember(rowsLayout, emojiKeyEnabled) { visibleQwertyRows(rowsLayout, emojiKeyEnabled) }
     val onKeyPressDown = callbacks.onKeyPressDown
     val onKeyRelease = callbacks.onKeyRelease
     val onVoiceModeChange = callbacks.onVoiceModeChange
@@ -259,61 +258,36 @@ fun KeyboardLayout(
 
     val isLandscape = !uiState.isFloatingMode && LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
     val useLandscapeSplitKeyboard = isLandscape && landscapeSplitKeyboardEnabled
-    // 手机横屏键盘矮，行距与分体紧凑档同源收紧；竖屏/平板保持常规行距
-    val landscapeCompactSpacing = isLandscape && !isTablet()
-    // 平板参数档：大键面配更大的圆角与键间距，手机不受影响；
-    // 分体模式在平板上同样适用（分体只是行的排布方式，键面样式仍按设备档）
     val tabletParams = isTablet()
-
-    // 圆角：yaml 按键盘覆盖优先，未覆盖时按设备档（平板大键面档）；与面板共用同一条规则
     val gboardStyle = LocalGboardStyle.current
-    val qwertyCornerRadius = if (gboardStyle) GboardStyle.KeyRadius else keyCornerRadiusFor(kbKey, "qwerty", tabletParams)
-
-    CompositionLocalProvider(
-        LocalKeyCornerRadius provides qwertyCornerRadius,
-        LocalQwertyLetterScale provides (SettingsPreferences.qwertyLetterSizePercent(letterSizeLevel) / 100f),
-        // 键面提示档与主键盘同一规则（退格的「清空」等提示的放大倍率与画法）
-        LocalSwipeHintCorner provides (gboardStyle || swipeHintCornerFor(isLandscape, tabletParams)),
-        // 平板键面提示统一放大（字母上标/退格"清空"等所有键组件一致），手机为 1f
-        LocalHintExtraScale provides hintExtraScaleFor(tabletParams),
-        LocalKeyVisualPadding provides PaddingValues(
-            horizontal = if (tabletParams) 4.dp else (kbKey.spacingFor("qwerty").first?.dp ?: 2.dp),
-            // 手机横屏：只认 qwerty 专属覆盖（keyboard.key.qwerty.spacing_y），回退 2.5dp；
-            // 其余场景：全局 qwerty 行距，回退 4.25dp；平板行距加大
-            vertical = when {
-                landscapeCompactSpacing -> (kbKey.spacingOverrides["qwerty"]?.spacingY?.dp ?: 2.5.dp)
-                tabletParams -> 6.dp
-                else -> (kbKey.spacingFor("qwerty").second?.dp ?: 4.25.dp)
-            },
-        ),
-    ) {
-    Box(
-        modifier = modifier
-            .onGloballyPositioned { coordinates ->
-                keyboardBounds = coordinates.boundsInRoot()
-                // 按键坐标日志需要键盘矩形做跨设备归一化
-                KeyTapLogger.keyboardBounds = keyboardBounds
-            }
-            .drawWithContent {
-                drawContent()
-                bubbleData?.let { drawSwipeBubble(it) }
-            }
-            .padding(bottom = if (uiState.isFloatingMode || isLandscape) {0.dp} else {0.dp})
-    ) {
+    QwertyKeyDefaults(isLandscape, letterSizeLevel) {
+        Box(
+            modifier = modifier
+                .onGloballyPositioned { coordinates ->
+                    keyboardBounds = coordinates.boundsInRoot()
+                    // 按键坐标日志需要键盘矩形做跨设备归一化
+                    KeyTapLogger.keyboardBounds = keyboardBounds
+                }
+                .drawWithContent {
+                    drawContent()
+                    bubbleData?.let { drawSwipeBubble(it) }
+                }
+                .padding(bottom = if (uiState.isFloatingMode || isLandscape) {0.dp} else {0.dp})
+        ) {
             if (useLandscapeSplitKeyboard) {
-            LandscapeKeyboardContent(
-                onKeyPress = onKeyPress,
-                viewModel = viewModel,
-                callbacks = callbacks,
-                uiState = uiState,
-                isAsciiMode = isAsciiMode,
-                keyRows = keyRows,
-                configVersion = cfgVer,
-                onSwipeStateChange = { state, bounds -> processSwipeState(state, bounds) },
-                swipeInputMode = swipeInputMode,
-                keyBubbleEnabled = keyBubbleEnabled,
-            )
-        } else {
+                LandscapeKeyboardContent(
+                    onKeyPress = onKeyPress,
+                    viewModel = viewModel,
+                    callbacks = callbacks,
+                    uiState = uiState,
+                    isAsciiMode = isAsciiMode,
+                    keyRows = keyRows,
+                    configVersion = cfgVer,
+                    onSwipeStateChange = { state, bounds -> processSwipeState(state, bounds) },
+                    swipeInputMode = swipeInputMode,
+                    keyBubbleEnabled = keyBubbleEnabled,
+                )
+            } else {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -395,24 +369,7 @@ fun KeyboardLayout(
                             modifier = Modifier.weight(0.8f)
                         )
                     } else {
-                        val rows = remember(keyRows) { normalizeQwertyRows(keyRows) }
-                        val columns = rowsLayout.columns ?: rows.firstOrNull()?.keys?.size ?: 10
-                        rows.forEach { row ->
-                            // 行宽由行声明或键盘级策略决定（[rowWidthFraction]）：显式 width 优先；
-                            // uniform 按列对齐（行宽 = 键数/列数，键宽与首行一致、行居中）；
-                            // stretch 或含功能键的行铺满均分。比例 < 1 时才需要居中缩进。
-                            val fraction = rowWidthFraction(row, columns, rowsLayout.rowAlign)
-                            val indent = if (fraction < 1f) {
-                                Modifier
-                                    .fillMaxWidth(fraction)
-                                    .align(Alignment.CenterHorizontally)
-                            } else Modifier
-                            QwertyRow(
-                                ids = row.keys,
-                                env = env,
-                                modifier = Modifier.weight(1f).then(indent),
-                            )
-                        }
+                        QwertyRows(rowsLayout, keyRows, env)
                     }
                 }
 
@@ -782,12 +739,14 @@ internal data class KeyboardShadowParams(
 
 @Composable
 internal fun resolveKeyboardShadowParams(): KeyboardShadowParams {
-    val kbShadow = KeysConfigHelper.getKeyboardShadow()
+    val kbShadow = styledKeyboardShadow()
     return KeyboardShadowParams(
-        enabled = kbShadow.enabled && !LocalGboardStyle.current,
+        enabled = kbShadow.enabled,
         elevation = kbShadow.elevation.dp,
         // 平板下阴影圆角不小于键圆角下限，否则键四角外露更方的阴影角（视觉"脏边"）
-        shapeRadius = if (isTablet()) maxOf(kbShadow.shapeRadius.dp, TABLET_KEY_CORNER_RADIUS) else kbShadow.shapeRadius.dp,
+        shapeRadius = if (LocalKeycaps.current.radius != null) {
+            styledKeyRadius(KeysConfigHelper.getKeyboardKeyConfig(), "qwerty", isTablet())
+        } else if (isTablet()) maxOf(kbShadow.shapeRadius.dp, TABLET_KEY_CORNER_RADIUS) else kbShadow.shapeRadius.dp,
     )
 }
 
@@ -835,6 +794,69 @@ internal fun buildVoiceRequest(
         } else {
             onVoiceModeChange?.invoke(true)
         }
+    }
+}
+
+internal fun visibleQwertyRows(layout: KeyboardRowsLayout, emojiEnabled: Boolean): List<KeyboardRow> =
+    if (emojiEnabled) layout.rows else layout.rows.mapNotNull { row ->
+        row.copy(keys = row.keys.filterNot { it == "emoji" }).takeIf { it.keys.isNotEmpty() }
+    }
+
+@Composable
+internal fun QwertyKeyDefaults(
+    isLandscape: Boolean,
+    letterSizeLevel: Int,
+    content: @Composable () -> Unit,
+) {
+    val kbKey = KeysConfigHelper.getKeyboardKeyConfig()
+    val tabletParams = isTablet()
+    val landscapeCompactSpacing = isLandscape && !tabletParams
+    val gboardStyle = LocalGboardStyle.current
+    val qwertyCornerRadius = styledKeyRadius(kbKey, "qwerty", tabletParams)
+    CompositionLocalProvider(
+        LocalKeyCornerRadius provides qwertyCornerRadius,
+        LocalQwertyLetterScale provides (SettingsPreferences.qwertyLetterSizePercent(letterSizeLevel) / 100f),
+        // 键面提示档与主键盘同一规则（退格的「清空」等提示的放大倍率与画法）
+        LocalSwipeHintCorner provides (gboardStyle || LocalKeycaps.current.crystal || swipeHintCornerFor(isLandscape, tabletParams)),
+        // 平板键面提示统一放大（字母上标/退格"清空"等所有键组件一致），手机为 1f
+        LocalHintExtraScale provides hintExtraScaleFor(tabletParams),
+        LocalKeyVisualPadding provides PaddingValues(
+            horizontal = if (tabletParams) 4.dp else (kbKey.spacingFor("qwerty").first?.dp ?: 2.dp),
+            // 手机横屏：只认 qwerty 专属覆盖（keyboard.key.qwerty.spacing_y），回退 2.5dp；
+            // 其余场景：全局 qwerty 行距，回退 4.25dp；平板行距加大
+            vertical = when {
+                landscapeCompactSpacing -> (kbKey.spacingOverrides["qwerty"]?.spacingY?.dp ?: 2.5.dp)
+                tabletParams -> 6.dp
+                else -> (kbKey.spacingFor("qwerty").second?.dp ?: 4.25.dp)
+            },
+        ),
+        content = content,
+    )
+}
+
+@Composable
+internal fun ColumnScope.QwertyRows(
+    rowsLayout: KeyboardRowsLayout,
+    keyRows: List<KeyboardRow>,
+    env: QwertyRowEnv,
+) {
+    val rows = remember(keyRows) { normalizeQwertyRows(keyRows) }
+    val columns = rowsLayout.columns ?: rows.firstOrNull()?.keys?.size ?: 10
+    rows.forEach { row ->
+        // 行宽由行声明或键盘级策略决定（[rowWidthFraction]）：显式 width 优先；
+        // uniform 按列对齐（行宽 = 键数/列数，键宽与首行一致、行居中）；
+        // stretch 或含功能键的行铺满均分。比例 < 1 时才需要居中缩进。
+        val fraction = rowWidthFraction(row, columns, rowsLayout.rowAlign)
+        val indent = if (fraction < 1f) {
+            Modifier
+                .fillMaxWidth(fraction)
+                .align(Alignment.CenterHorizontally)
+        } else Modifier
+        QwertyRow(
+            ids = row.keys,
+            env = env,
+            modifier = Modifier.weight(1f).then(indent),
+        )
     }
 }
 
@@ -981,8 +1003,16 @@ internal val RENDERED_FUNCTION_KEY_IDS: Set<String> = setOf(
 internal fun FunctionKeyCell(id: String, env: QwertyRowEnv, modifier: Modifier) {
     // 按键级外观覆盖：只影响当前键，未配置时 keyEnv === env、圆角沿用外层
     val style = keyStyleOverride(env.section, id, env.isAsciiMode, env.isDarkTheme)
-    val keyEnv = env.withKeyStyle(style)
-    val radius = style.cornerRadius ?: if (LocalGboardStyle.current && (id == "mode_change" || id == "enter")) {
+    val visuals = LocalKeycaps.current
+    val keyEnv = env.withKeyStyle(when {
+        id == "enter" -> visuals.enterStyle(style)
+        visuals.crystal && style.background == null && (id == "earth" || id == "comma") ->
+            style.copy(background = env.specialKeyBackgroundColor, textColor = env.specialKeyTextColor)
+        else -> style
+    })
+    val radius = style.cornerRadius ?: if (LocalGboardStyle.current && !LocalKeycaps.current.customRadius &&
+        (id == "mode_change" || id == "enter")
+    ) {
         GboardStyle.FunctionRadius
     } else LocalKeyCornerRadius.current
     CompositionLocalProvider(LocalKeyCornerRadius provides radius) {
@@ -1815,6 +1845,7 @@ fun KeyboardRowWithConfig(
         modifier = modifier
             .fillMaxWidth(),
     ) {
+        val visuals = LocalKeycaps.current
         keys.forEachIndexed { index, key ->
             val rawSwipeUpLabel = KeysConfigHelper.getSwipeUpLabel(key, isAsciiMode)
             val swipeUpAction = KeysConfigHelper.getSwipeUpAction(key, isAsciiMode)
@@ -1860,11 +1891,11 @@ fun KeyboardRowWithConfig(
                     isShifted = isShifted,
                 )
             } else {
-                KeysConfigHelper.getKeyDisplayLabel(key, isAsciiMode)
+                visuals.letterLabel(key, KeysConfigHelper.getKeyDisplayLabel(key, isAsciiMode), isAsciiMode, isShifted)
             }
-            val labelScale = if (key.length == 1 && key[0].lowercaseChar() in 'a'..'z' &&
+            val isLetter = key.length == 1 && key[0].lowercaseChar() in 'a'..'z' &&
                 displayText.length == 1 && displayText[0].lowercaseChar() in 'a'..'z'
-            ) {
+            val labelScale = if (isLetter) {
                 LocalQwertyLetterScale.current
             } else {
                 1f
@@ -1933,8 +1964,9 @@ fun KeyboardRowWithConfig(
 
             // 按键级外观覆盖（keys.<id> 的 corner_radius / background）；未配置时用行级默认
             val keyStyle = keyStyleOverride("qwerty", key, isAsciiMode, isDarkTheme)
-            val keyBackground = keyStyle.background ?: config.keyBackgroundColor
             val keyText = keyStyle.textColor ?: config.keyTextColor
+            val keyBackground = keyStyle.background
+                ?: LocalKeycaps.current.letterFill(config.keyBackgroundColor, keyText)
             val keyRadius = keyStyle.cornerRadius ?: LocalKeyCornerRadius.current
 
             CompositionLocalProvider(LocalKeyCornerRadius provides keyRadius) {
@@ -1990,7 +2022,8 @@ fun KeyboardRowWithConfig(
                     onRelease = onRelease,
                     onLongPressSelect = onLongPressSelect,
                     longPressItems = longPressLabels,
-                    fontSize = config.fontSize,
+                    fontSize = if (visuals.crystal && isLetter && config.fontSize == TextUnit.Unspecified) 22.sp else config.fontSize,
+                    labelWeight = if (visuals.crystal && isLetter) FontWeight.Medium else null,
                     labelScale = labelScale,
                     swipeFontSize = config.swipeFontSize,
                     shadowEnabled = config.shadowEnabled,
@@ -2184,7 +2217,7 @@ private fun LandscapeKeyboardContent(
     val specialKeyBackgroundColor = palette.specialKeyBackgroundColor
     val specialKeyTextColor = palette.specialKeyTextColor
     val shadowParams = resolveKeyboardShadowParams()
-    val shadowEnabled = shadowParams.enabled && !LocalGboardStyle.current
+    val shadowEnabled = shadowParams.enabled
     val shadowElevation = shadowParams.elevation
     val shadowShapeRadius = shadowParams.shapeRadius
     // 分体行拆分：行内容与竖屏同源（getKeyRows，含 xime.custom.yaml 自定义布局），
@@ -2550,8 +2583,10 @@ private fun SpaceKey(
                 )
             }
             else -> {
+                val spaceLabel = if (isAsciiMode) "English" else compactInputModeLabel(schemaName)
+                val spaceHint = tr(R.string.s_kongge)
                 Text(
-                    text = if (isAsciiMode) "English" else compactInputModeLabel(schemaName),
+                    text = spaceLabel,
                     color = keyTextColor,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Normal,
@@ -2560,22 +2595,23 @@ private fun SpaceKey(
                     fontFamily = keyFontFamily
                 )
 
+                val inset = (LocalKeyCornerRadius.current / 2).coerceIn(6.dp, 12.dp)
                 if (isSttEnabled) {
                     Icon(
                         painter = painterResource(com.kingzcheung.xime.R.drawable.voice),
                         contentDescription = tr(R.string.s_yuyinshuru),
-                        tint = keyTextColor.copy(alpha = 0.3f),
-                        modifier = Modifier.size(18.dp).align(Alignment.BottomStart).padding(start = 6.dp, bottom = 2.dp)
+                        tint = keyTextColor.copy(alpha = 0.55f),
+                        modifier = Modifier.align(Alignment.BottomStart).padding(start = inset, bottom = 4.dp).size(13.dp)
                     )
-                } else {
+                } else if (spaceLabel != spaceHint) {
                     Text(
-                        text = tr(R.string.s_kongge),
-                        color = keyTextColor.copy(alpha = 0.3f),
+                        text = spaceHint,
+                        color = keyTextColor.copy(alpha = 0.55f),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Normal,
                         textAlign = TextAlign.Start,
                         maxLines = 1,
-                        modifier = Modifier.align(Alignment.BottomStart).padding(start = 6.dp, bottom = 2.dp),
+                        modifier = Modifier.align(Alignment.BottomStart).padding(start = inset, bottom = 2.dp),
                         fontFamily = keyFontFamily
                     )
                 }

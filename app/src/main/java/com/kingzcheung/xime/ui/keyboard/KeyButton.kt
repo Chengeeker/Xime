@@ -470,7 +470,8 @@ fun KeyButton(
             .clip(keyClipShape)
             .background(
                 glassFill(
-                    if (isPressed && gboardStyle) GboardStyle.pressedSurface(backgroundColor, textColor)
+                    if (backgroundColor == Color.Transparent && (isPressed || isHighlighted)) textColor.copy(alpha = 0.14f)
+                    else if (isPressed && gboardStyle) GboardStyle.pressedSurface(backgroundColor, textColor)
                     else if (isPressed) darkenColor(backgroundColor, 0.2f)
                     else if (isHighlighted) backgroundColor.copy(alpha = 0.8f)
                     else backgroundColor
@@ -569,6 +570,7 @@ fun SwipeableKeyButton(
     /** TalkBack 状态播报 */
     a11yState: String? = null,
     labelScale: Float = 1f,
+    labelWeight: FontWeight? = null,
 ) {
     var isPressed by remember { mutableStateOf(false) }
     var dragOffsetY by remember { mutableStateOf(0f) }
@@ -923,7 +925,9 @@ fun SwipeableKeyButton(
             .then(shadowModifier)
             .clip(keyClipShape)
             .background(
-                if (isPressed && glassLimit < 0.99f) {
+                if (backgroundColor == Color.Transparent) {
+                    if (isPressed || isHighlighted) textColor.copy(alpha = 0.14f) else Color.Transparent
+                } else if (isPressed && glassLimit < 0.99f) {
                     pressedKeyFill(backgroundColor, glassLimit)
                 } else {
                     glassFill(
@@ -963,7 +967,7 @@ fun SwipeableKeyButton(
                         text = text,
                         color = textColor,
                         fontSize = ((if (fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) fontSize.value else if (text.length > 2) 13f else 16f) * contentScale * labelScale).sp,
-                        fontWeight = if (text.length > 2) FontWeight.Medium else FontWeight.Normal,
+                        fontWeight = labelWeight ?: if (text.length > 2) FontWeight.Medium else FontWeight.Normal,
                         textAlign = TextAlign.Start,
                         maxLines = 1,
                         lineHeight = 1.sp,
@@ -1040,7 +1044,7 @@ fun SwipeableKeyButton(
                         color = textColor,
                         fontSize = ((if (fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) fontSize.value else if (text.length > 2) 14f else 18f) * contentScale * labelScale).sp,
                         // 平板大键（hintExtraScale > 1）单字母也用 Medium，避免大键面上 Normal 显细
-                        fontWeight = if (text.length > 2 || hintExtraScale > 1f) FontWeight.Medium else FontWeight.Normal,
+                        fontWeight = labelWeight ?: if (text.length > 2 || hintExtraScale > 1f) FontWeight.Medium else FontWeight.Normal,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         fontFamily = keyFontFamily
@@ -1104,8 +1108,8 @@ fun SwipeableKeyButton(
                         .align(Alignment.TopEnd)
                         // 平板大键上标离角更远（贴角顶点太局促），手机横屏维持紧凑 2/4dp
                         .padding(
-                            top = if (hintExtraScale > 1f) 5.dp else 2.dp,
-                            end = if (hintExtraScale > 1f) 10.dp else 4.dp,
+                            top = if (hintExtraScale > 1f) 5.dp else if (gboardStyle && keyCornerRadius >= 10.dp) 3.dp else 2.dp,
+                            end = if (hintExtraScale > 1f) 10.dp else if (gboardStyle) (keyCornerRadius / 2).coerceIn(4.dp, 8.dp) else 4.dp,
                         )
                     else Modifier.offset(y = -hintOffset),
                     fontFamily = keyLabelFontFamily
@@ -1798,8 +1802,8 @@ fun SwipeableIconKeyButton(
                 modifier = if (hintCorner) Modifier
                     .align(Alignment.TopEnd)
                     .padding(
-                        top = if (hintExtraScale > 1f) 5.dp else 2.dp,
-                        end = if (hintExtraScale > 1f) 10.dp else 4.dp,
+                        top = if (hintExtraScale > 1f) 5.dp else if (gboardStyle && keyCornerRadius >= 10.dp) 3.dp else 2.dp,
+                        end = if (hintExtraScale > 1f) 10.dp else if (gboardStyle) (keyCornerRadius / 2).coerceIn(4.dp, 8.dp) else 4.dp,
                     )
                 else Modifier.offset(y = (-14).dp),
                 fontFamily = keyLabelFontFamily
@@ -2203,7 +2207,8 @@ fun SwipeableKeyButtonLandscape(
             .clip(keyClipShape)
             .background(
                 glassFill(
-                    if (isPressed && gboardStyle) GboardStyle.pressedSurface(backgroundColor, textColor)
+                    if (isPressed && backgroundColor == Color.Transparent) textColor.copy(alpha = 0.14f)
+                    else if (isPressed && gboardStyle) GboardStyle.pressedSurface(backgroundColor, textColor)
                     else if (isPressed) darkenColor(backgroundColor)
                     else backgroundColor
                 )

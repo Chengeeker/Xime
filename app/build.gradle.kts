@@ -52,8 +52,8 @@ android {
         applicationId = "com.kingzcheung.xime"
         minSdk = 28
         targetSdk = 35
-        versionCode = 20261222
-        versionName = "3.6.4"
+        versionCode = 20261223
+        versionName = "3.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -144,6 +144,9 @@ android {
 
     // 测试 classpath 包含 main assets，使 T9Decoder() 无参构造可加载 pinyin_lm.bin
     sourceSets {
+        getByName("androidTest") {
+            assets.srcDir("src/test/resources/dictionary-packs")
+        }
         getByName("test") {
             resources.srcDirs("src/main/assets")
         }

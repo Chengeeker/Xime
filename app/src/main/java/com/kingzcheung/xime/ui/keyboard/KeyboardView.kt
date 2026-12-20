@@ -237,7 +237,7 @@ fun KeyboardView(
     }
 
     val kbColors = KeysConfigHelper.getKeyboardColors()
-    val kbShadow = KeysConfigHelper.getKeyboardShadow()
+    val kbShadow = styledKeyboardShadow()
     val kbKey = KeysConfigHelper.getKeyboardKeyConfig()
     val longToColor: (Long) -> androidx.compose.ui.graphics.Color = { if (it > 0xFFFFFF) androidx.compose.ui.graphics.Color(it) else androidx.compose.ui.graphics.Color(0xFF000000 or it) }
     val keyboardBgColor = KeyboardThemes.getKeyboardBackgroundColor(state.themeId, state.isDarkTheme)
@@ -1232,8 +1232,8 @@ fun KeyboardView(
                 val panelType = (page as KeyboardPage.Panel).type
                 // 面板圆角与平板 26 键共用同一条规则（yaml 按键盘覆盖优先 → 设备档默认，
                 // 平板用大键面档）：xime.yaml 写 keyboard.key.number/symbol.corner_radius 可单独调
-                val numberPanelRadius = keyCornerRadiusFor(kbKey, "number", isTablet())
-                val symbolPanelRadius = keyCornerRadiusFor(kbKey, "symbol", isTablet())
+                val numberPanelRadius = styledKeyRadius(kbKey, "number", isTablet())
+                val symbolPanelRadius = styledKeyRadius(kbKey, "symbol", isTablet())
                 when (panelType) {
                     PanelType.NUMBER -> PanelKeyboardLayout(
                         section = "number",
@@ -1550,7 +1550,7 @@ fun KeyboardView(
                             accentColor = accentColor,
                             keyBgColor = keyBgColor,
                             bottomPaddingDp = state.keyboardBottomPaddingDp,
-                            keyCornerRadius = overlayKeyCornerRadius(kbKey, isTablet()),
+                            keyCornerRadius = LocalKeycaps.current.radius ?: overlayKeyCornerRadius(kbKey, isTablet()),
                             shadowEnabled = kbShadow.enabled,
                             shadowElevation = kbShadow.elevation.dp,
                             shadowShapeRadius = kbShadow.shapeRadius.dp,

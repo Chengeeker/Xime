@@ -50,6 +50,10 @@ object SettingsPreferences {
     private const val KEY_VIBRATION_ENABLED = "vibration_enabled"
     private const val KEY_VIBRATION_INTENSITY = "vibration_intensity"
     private const val KEY_KEYBOARD_THEME = "keyboard_theme"
+    const val KEY_GLASS_STRENGTH = "keyboard_glass_strength"
+    const val DEFAULT_GLASS_STRENGTH = 65
+    const val KEY_KEYCAP_STYLE = "keycap_style"
+    const val KEY_KEYCAP_RADIUS = "keycap_radius"
     
     const val KEY_SMART_PREDICTION_ENABLED = "smart_prediction_enabled"
     private const val KEY_PREDICTION_MODEL_REPO = "prediction_model_repo"
@@ -455,6 +459,25 @@ object SettingsPreferences {
         return getPrefs(context).getString(KEY_KEYBOARD_THEME, defaultKeyboardTheme) ?: defaultKeyboardTheme
     }
     
+    fun getKeycaps(context: Context): KeycapAppearance = with(getPrefs(context)) {
+        KeycapAppearance.fromPrefs(
+            getString(KEY_KEYCAP_STYLE, null),
+            getInt(KEY_KEYCAP_RADIUS, KeycapAppearance.DEFAULT_RADIUS),
+        )
+    }
+
+    fun getGlassStrength(context: Context): Int =
+        getPrefs(context).getInt(KEY_GLASS_STRENGTH, DEFAULT_GLASS_STRENGTH).coerceIn(0, 100)
+
+    fun setKeyboardAppearance(context: Context, themeId: String, keycaps: KeycapAppearance, glassStrength: Int) {
+        getPrefs(context).edit()
+            .putString(KEY_KEYBOARD_THEME, themeId)
+            .putString(KEY_KEYCAP_STYLE, keycaps.style.id)
+            .putInt(KEY_KEYCAP_RADIUS, keycaps.radius)
+            .putInt(KEY_GLASS_STRENGTH, glassStrength.coerceIn(0, 100))
+            .apply()
+    }
+
     fun setKeyboardTheme(context: Context, themeId: String) {
         getPrefs(context).edit().putString(KEY_KEYBOARD_THEME, themeId).apply()
     }

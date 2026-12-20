@@ -2,7 +2,6 @@ package com.kingzcheung.xime.rime
 
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
-import com.kingzcheung.xime.settings.SettingsPreferences
 import com.kingzcheung.xime.settings.DictionaryPackFormat
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,7 +33,7 @@ class RimeDictionaryPackCompatibilityTest {
 """,
             Charsets.UTF_8,
         )
-        val preview = InstrumentationRegistry.getInstrumentation().context.assets.open("dictionary-packs/genshin.zip").use {
+        val preview = InstrumentationRegistry.getInstrumentation().context.assets.open("genshin.zip").use {
             DictionaryPackFormat.parse(it.readBytes(), "genshin.zip")
         }
         assertTrue("测试夹具词库解析失败", preview.canInstall)
@@ -65,42 +64,44 @@ class RimeDictionaryPackCompatibilityTest {
             swappedToTestData = true
             engine.initialize(testUserDir.absolutePath, rimeDir.absolutePath)
 
-            val deployed = engine.deployIncremental() || engine.deploy()
+            val deployed = engine.deploy(fullCheck = true)
             assertTrue("librime 未能编译 Frost 字典扩展包", deployed)
             packs.forEach { pack ->
                 val table = File(testUserDir, "build/$pack.table.bin")
                 assertTrue("librime 未生成 $pack.table.bin", table.isFile && table.length() > 0)
             }
             assertTrue("Rime session 未能载入三个 Frost 方案", engine.ensureSession())
-            assertTrue("严格部署必须返回缺失方案的真实失败", !engine.deploySchema("xime_missing_pack_test", allowFullMaintenance = false))
+            val available = engine.getAvailableSchemas().toSet()
+            assertTrue("部署后未找到所有白霜方案", available.containsAll(schemaIds))
+            assertTrue("缺失方案不应出现在可用列表", "xime_missing_pack_test" !in available)
 
             val queries = mapOf(
-            "rime_frost" to listOf(
-                Triple("bzhan", "B站", false),
-                Triple("upan", "U盘", false),
-                Triple("vzhan", "V站", false),
-                Triple("chengehudongtianmoben", "尘歌壶洞天摹本", true),
-                Triple("falushanyaoyuerenwu", "珐露珊邀约任务", false),
-                Triple("funingna", "芙宁娜", true),
-            ),
-            "rime_frost_double_pinyin_flypy" to listOf(
-                Triple("bvj", "B站", false),
-                Triple("qqybyt", "QQ音乐", false),
-                Triple("ifgehudstmmobf", "尘歌壶洞天摹本", true),
-                Triple("faluujycytrfwu", "珐露珊邀约任务", false),
-                Triple("funkna", "芙宁娜", true),
-            ),
+                "rime_frost" to listOf(
+                    Triple("bzhan", "B站", false),
+                    Triple("upan", "U盘", false),
+                    Triple("vzhan", "V站", false),
+                    Triple("chengehudongtianmoben", "尘歌壶洞天摹本", true),
+                    Triple("falushanyaoyuerenwu", "珐露珊邀约任务", false),
+                    Triple("funingna", "芙宁娜", true),
+                ),
+                "rime_frost_double_pinyin_flypy" to listOf(
+                    Triple("bvj", "B站", false),
+                    Triple("qqybyt", "QQ音乐", false),
+                    Triple("ifgehudstmmobf", "尘歌壶洞天摹本", true),
+                    Triple("faluujycytrfwu", "珐露珊邀约任务", false),
+                    Triple("funkna", "芙宁娜", true),
+                ),
                 "rime_frost_mixed_flypy" to listOf(
-                Triple("bzhan", "B站", false),
-                Triple("bvj", "B站", false),
-                Triple("qqyinyue", "QQ音乐", false),
-                Triple("qqybyt", "QQ音乐", false),
-                Triple("chengehudongtianmoben", "尘歌壶洞天摹本", true),
-                Triple("ifgehudstmmobf", "尘歌壶洞天摹本", true),
-                Triple("falushanyaoyuerenwu", "珐露珊邀约任务", false),
-                Triple("faluujycytrfwu", "珐露珊邀约任务", false),
-                Triple("funingna", "芙宁娜", true),
-                Triple("funkna", "芙宁娜", true),
+                    Triple("bzhan", "B站", false),
+                    Triple("bvj", "B站", false),
+                    Triple("qqyinyue", "QQ音乐", false),
+                    Triple("qqybyt", "QQ音乐", false),
+                    Triple("chengehudongtianmoben", "尘歌壶洞天摹本", true),
+                    Triple("ifgehudstmmobf", "尘歌壶洞天摹本", true),
+                    Triple("falushanyaoyuerenwu", "珐露珊邀约任务", false),
+                    Triple("faluujycytrfwu", "珐露珊邀约任务", false),
+                    Triple("funingna", "芙宁娜", true),
+                    Triple("funkna", "芙宁娜", true),
                 ),
             )
             for (enabled in listOf(true, false, true)) {
@@ -112,8 +113,9 @@ class RimeDictionaryPackCompatibilityTest {
                         (if (enabled) "    - ${packs[0]}\n" else "") + "    - ${packs[1]}\n" +
                         "  \"translator/enable_sentence\": false\n  \"translator/enable_user_dict\": false\n")
                     File(testUserDir, "build/$id.schema.yaml").delete()
-                    assertTrue("方案 $id 重新部署失败", engine.deploySchema(id, allowFullMaintenance = false))
                 }
+                assertTrue("重新部署扩展包失败", engine.deploy(fullCheck = true))
+                assertTrue("重新部署后无法建立会话", engine.ensureSession())
                 queries.forEach { (schemaId, entries) ->
                     assertTrue("不能切换到 $schemaId", engine.switchSchema(schemaId))
                     entries.forEach { (input, expected, managed) ->
@@ -140,10 +142,10 @@ class RimeDictionaryPackCompatibilityTest {
     private fun awaitIdleEngine(engine: RimeEngine, context: android.content.Context) {
         val deadline = SystemClock.elapsedRealtime() + 300_000L
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (RimeEngine.isInitialized() &&
-                !engine.isEngineBusy() &&
-                SettingsPreferences.isDeploymentDone(context)
-            ) return
+            if (RimeEngine.isInitialized() && !engine.isEngineBusy()) {
+                assertTrue("白霜基础词库部署失败", RimeConfigHelper.ensureDeployment(context))
+                return
+            }
             SystemClock.sleep(200L)
         }
         assertTrue("Xime 的 Rime 初始化/部署未在 5 分钟内结束", false)

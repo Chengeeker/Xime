@@ -54,18 +54,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.tooling.preview.Preview
 import com.kingzcheung.xime.settings.SchemaInfo
-import com.kingzcheung.xime.settings.BackgroundConfig
 import com.kingzcheung.xime.ui.theme.XimeTheme
 import com.kingzcheung.xime.settings.KeysConfigHelper
 import com.kingzcheung.xime.settings.KeyboardColorsConfig
 import com.kingzcheung.xime.ui.theme.KeyboardColorScheme
 import com.kingzcheung.xime.ui.theme.KeyboardThemes
-import com.kingzcheung.xime.ui.theme.keyboardBackground
+import com.kingzcheung.xime.ui.theme.CRYSTAL_GLASS_ID
+import com.kingzcheung.xime.ui.theme.keyboardSurface
 
 @Composable
 fun SettingsSection(
@@ -618,7 +620,6 @@ fun ThemeCard(
     val backgroundColor = if (isDark) Color(0xFF202124) else Color(0xFFE8EAED)
     val keyColor = keyBgColor ?: if (isDark) Color(0xFF35363A) else Color(0xFFFFFFFF)
     val specialKeyColor = accentColor ?: if (isDark) Color(0xFF4A4A4A) else Color(0xFFD3E3FD)
-    val textColor = if (isDark) Color(0xFFE8EAED) else Color(0xFF202124)
     val candidateBarColor = if (isDark) Color(0xFF2D2D2D) else Color(0xFFF8F9FA)
 
     Column(
@@ -799,6 +800,13 @@ fun ThemeCard(
                 }
             }
         }
+        Text(
+            text = title,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -821,13 +829,14 @@ fun KeyboardThemeCard(
     ) {
         Surface(
             modifier = Modifier
+                .semantics { contentDescription = title ?: theme.name }
                 .fillMaxWidth()
                 .aspectRatio(1.3f)
                 .then(
                     if (isSelected) {
                         Modifier.border(
                             width = 2.dp,
-                            color = theme.accentLight,
+                            color = MaterialTheme.colorScheme.primary,
                             shape = RoundedCornerShape(12.dp)
                         )
                     } else {
@@ -849,10 +858,8 @@ fun KeyboardThemeCard(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
-                        keyboardBackground = theme.keyboardBackground,
+                        themeId = theme.id,
                         isDark = false,
-                        fallbackBg = theme.keyboardBgLight,
-                        candidateBarColor = theme.candidateBarBgLight,
                         accentColor = theme.accentLight,
                         keyColor = globalKeyBgLight,
                         specialKeyColor = theme.specialKeyLight,
@@ -862,10 +869,8 @@ fun KeyboardThemeCard(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
-                        keyboardBackground = theme.keyboardBackground,
+                        themeId = theme.id,
                         isDark = true,
-                        fallbackBg = theme.keyboardBgDark,
-                        candidateBarColor = theme.candidateBarBgDark,
                         accentColor = theme.accentDark,
                         keyColor = globalKeyBgDark,
                         specialKeyColor = theme.specialKeyDark,
@@ -892,7 +897,7 @@ fun KeyboardThemeCard(
                 text = title ?: theme.name,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                color = if (isSelected) theme.accentLight else MaterialTheme.colorScheme.onSurface
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
             )
         }
     }
@@ -901,10 +906,8 @@ fun KeyboardThemeCard(
 @Composable
 private fun ThemeHalfPreview(
     modifier: Modifier = Modifier,
-    keyboardBackground: BackgroundConfig?,
+    themeId: String,
     isDark: Boolean,
-    fallbackBg: Color,
-    candidateBarColor: Color,
     accentColor: Color,
     keyColor: Color,
     specialKeyColor: Color,
@@ -919,7 +922,7 @@ private fun ThemeHalfPreview(
     Box(
         modifier = modifier
             .clip(shape)
-            .keyboardBackground(keyboardBackground, isDark, fallbackBg)
+            .keyboardSurface(themeId, isDark, alpha = 1f, cornerRadius = 0)
             .padding(4.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -959,7 +962,11 @@ private fun ThemeHalfPreview(
                                 .weight(if (isSpace) 3f else 1f)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(1.5.dp))
-                                .background(if (isSpecial) specialKeyColor else keyColor)
+                                .background(when {
+                                    isSpecial && themeId == CRYSTAL_GLASS_ID && !isLeft -> Color(0xFF2864DA)
+                                    isSpecial -> specialKeyColor
+                                    else -> keyColor
+                                })
                         )
                     }
                 }

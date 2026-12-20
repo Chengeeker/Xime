@@ -2,6 +2,7 @@ package com.kingzcheung.xime.ui.theme
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -9,7 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -22,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.settings.BackgroundConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -67,8 +69,8 @@ fun resolveSolidColor(config: BackgroundConfig, isDark: Boolean): Color? {
 /**
  * 应用 BackgroundConfig 背景到 Composable。
  *
- * - solid / gradient：直接用 [Modifier.background]
- * - image：用 [Modifier.drawWithContent] 在内容下方绘制图片
+ * - 纯色用 [Modifier.background] 绘制顶部圆角。
+ * - 渐变与图片用 [Modifier.drawWithCache] 缓存底板轮廓，按键和气泡不裁剪。
  *
  * [alpha] 只压底板、不压按键：玻璃态要让下面的内容透上来，键帽的可读性另算。
  * 纯色、渐变、图片三种背景一视同仁（图片用 saveLayer 整层乘 alpha）。
@@ -79,40 +81,43 @@ fun Modifier.keyboardBackground(
     isDark: Boolean,
     fallbackColor: Color = Color(0xFFE3E4E8),
     alpha: Float = 1f,
+    cornerRadius: Int = 0,
 ): Modifier {
     val tint = alpha.coerceIn(0f, 1f)
-    if (background == null) return this.then(Modifier.background(fallbackColor.copy(alpha = fallbackColor.alpha * tint)))
+    fun solid(color: Color): Modifier {
+        val tinted = color.copy(alpha = color.alpha * tint)
+        if (cornerRadius <= 0) return this.background(tinted)
+        return this.background(
+            tinted,
+            RoundedCornerShape(topStart = cornerRadius.dp, topEnd = cornerRadius.dp),
+        )
+    }
+    if (background == null) return solid(fallbackColor)
 
     when (background.type) {
         "solid" -> {
             val hex = if (isDark) background.colorDark ?: background.color else background.color
             val color = hex?.let { Color(0xFF000000 or it) }
-            return if (color != null) this.then(Modifier.background(color.copy(alpha = tint)))
-            else this.then(Modifier.background(fallbackColor.copy(alpha = fallbackColor.alpha * tint)))
+            return solid(color ?: fallbackColor)
         }
         "gradient" -> {
             val hexes = if (isDark) background.colorsDark ?: background.colors else background.colors
             if (hexes != null && hexes.size >= 2) {
                 val colors = hexes.map { (Color(0xFF000000 or it)).copy(alpha = tint) }
                 val (startRatio, endRatio) = angleToFractionalPoints(background.angle ?: 0)
-                return this.then(
-                    Modifier.drawWithContent {
-                        val start = Offset(size.width * startRatio.x, size.height * startRatio.y)
-                        val end = Offset(size.width * endRatio.x, size.height * endRatio.y)
-                        drawRect(
-                            brush = Brush.linearGradient(colors, start, end),
-                            size = size,
-                        )
-                        drawContent()
-                    }
-                )
+                return drawWithCache {
+                    val start = Offset(size.width * startRatio.x, size.height * startRatio.y)
+                    val end = Offset(size.width * endRatio.x, size.height * endRatio.y)
+                    val brush = Brush.linearGradient(colors, start, end)
+                    keyboardBackdrop(cornerRadius) { drawRect(brush) }
+                }
             }
-            return this.then(Modifier.background(fallbackColor.copy(alpha = fallbackColor.alpha * tint)))
+            return solid(fallbackColor)
         }
         "image" -> {
             val context = LocalContext.current
             val src = if (isDark) background.srcDark ?: background.src else background.src
-            if (src.isNullOrBlank()) return this.then(Modifier.background(fallbackColor))
+            if (src.isNullOrBlank()) return solid(fallbackColor)
 
             var imageBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
             LaunchedEffect(src) {
@@ -133,8 +138,8 @@ fun Modifier.keyboardBackground(
                 } else {
                     background.overlayAlpha
                 }
-                return this.then(
-                    Modifier.drawWithContent {
+                return drawWithCache {
+                    keyboardBackdrop(cornerRadius) {
                         // 图片背景同样参与 alpha：整层乘一次，和纯色/渐变行为一致
                         val faded = tint < 1f
                         if (faded) {
@@ -158,13 +163,12 @@ fun Modifier.keyboardBackground(
                                 )
                             }
                         }
-                        drawContent()
                     }
-                )
+                }
             }
-            return this.then(Modifier.background(fallbackColor))
+            return solid(fallbackColor)
         }
-        else -> return this.then(Modifier.background(fallbackColor))
+        else -> return solid(fallbackColor)
     }
 }
 

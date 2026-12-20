@@ -670,18 +670,21 @@ private fun StrokeKeyboardContent(
                 shadowShapeRadius = shadowShapeRadius,
                 compactMode = compactMode,
             )
-            StrokeSymbolButton(
-                text = tr(R.string.s_queding),
-                onClick = { onKeyPress("enter") },
-                backgroundColor = specialKeyBackgroundColor,
-                textColor = specialKeyTextColor,
-                modifier = Modifier.weight(2f),
-                onPress = { onKeyPressDown?.invoke("enter") },
-                shadowEnabled = shadowEnabled,
-                shadowElevation = shadowElevation,
-                shadowShapeRadius = shadowShapeRadius,
-                fontSize = androidx.compose.ui.unit.TextUnit.Unspecified,
-            )
+            val enterStyle = enterKeyStyle(KeysConfigHelper.getStrokeKeyGesture("enter"))
+            CompositionLocalProvider(LocalKeyCornerRadius provides (enterStyle.cornerRadius ?: LocalKeyCornerRadius.current)) {
+                StrokeSymbolButton(
+                    text = tr(R.string.s_queding),
+                    onClick = { onKeyPress("enter") },
+                    backgroundColor = enterStyle.background ?: specialKeyBackgroundColor,
+                    textColor = enterStyle.textColor ?: specialKeyTextColor,
+                    modifier = Modifier.weight(2f),
+                    onPress = { onKeyPressDown?.invoke("enter") },
+                    shadowEnabled = shadowEnabled,
+                    shadowElevation = shadowElevation,
+                    shadowShapeRadius = enterStyle.cornerRadius ?: shadowShapeRadius,
+                    fontSize = androidx.compose.ui.unit.TextUnit.Unspecified,
+                )
+            }
         }
     }
 }
@@ -862,7 +865,7 @@ private fun ResetKey(
     val currentOnClick by rememberUpdatedState(onClick)
     val currentOnPress by rememberUpdatedState(onPress)
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(shadowShapeRadius)
+    val shape = RoundedCornerShape(LocalKeyCornerRadius.current)
     val drawShadow = keyShadowEnabled(shadowEnabled)
     val shadowModifier = remember(drawShadow, shadowElevation, shadowShapeRadius, density, backgroundColor) {
         if (drawShadow) {

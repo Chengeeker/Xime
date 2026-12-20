@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.twotone.Keyboard
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -27,13 +30,12 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.kingzcheung.xime.ui.theme.KeyboardColorScheme
 import com.kingzcheung.xime.viewmodel.ThemeSettingsViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -65,7 +67,10 @@ fun ThemeSettingsContent(
             )
         }
     ) { paddingValues ->
-        var previewTheme by remember { mutableStateOf<KeyboardColorScheme?>(null) }
+        var previewId by rememberSaveable { mutableStateOf<String?>(null) }
+        var editingKeycaps by rememberSaveable { mutableStateOf(false) }
+        val currentTheme = uiState.colorThemes.firstOrNull { it.id == uiState.colorTheme }
+            ?: uiState.colorThemes.first()
 
         LazyColumn(
             modifier = Modifier
@@ -84,8 +89,6 @@ fun ThemeSettingsContent(
             }
             
             item {
-                val currentTheme = uiState.colorThemes.firstOrNull { it.id == uiState.colorTheme }
-                    ?: uiState.colorThemes.first()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -128,6 +131,25 @@ fun ThemeSettingsContent(
             }
             
             item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    val keycaps = uiState.keycaps
+                    val radius = if (keycaps.radius < 0) "" else " · " + tr(R.string.keycaps_value, keycaps.radius)
+                    SettingsItem(
+                        icon = Icons.TwoTone.Keyboard,
+                        title = tr(R.string.keycaps_title),
+                        subtitle = tr(keycaps.style.label) + radius,
+                        onClick = hapticAction {
+                            editingKeycaps = true
+                            previewId = currentTheme.id
+                        },
+                        showArrow = true,
+                    )
+                }
+            }
+            item {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = tr(R.string.s_peisefangan),
@@ -157,7 +179,8 @@ fun ThemeSettingsContent(
                                 theme = theme,
                                 isSelected = uiState.colorTheme == theme.id,
                                 onClick = {
-                                    previewTheme = theme
+                                    editingKeycaps = false
+                                    previewId = theme.id
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -184,15 +207,18 @@ fun ThemeSettingsContent(
             }
         }
 
-        previewTheme?.let { theme ->
+        uiState.colorThemes.firstOrNull { it.id == previewId }?.let { theme ->
             ThemePreviewSheet(
                 theme = theme,
-                onApply = {
-                    viewModel.setColorTheme(theme.id)
-                    previewTheme = null
+                initialKeycaps = uiState.keycaps,
+                darkMode = uiState.darkMode,
+                initialStrength = uiState.glassStrength,
+                onApply = { keycaps, strength ->
+                    viewModel.applyAppearance(if (editingKeycaps) uiState.colorTheme else theme.id, keycaps, strength)
+                    previewId = null
                     onThemeChanged()
                 },
-                onDismiss = { previewTheme = null },
+                onDismiss = { previewId = null },
             )
         }
     }

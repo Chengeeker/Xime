@@ -1,0 +1,21 @@
+<resources>
+    <string name="keycaps_title">鍵帽風格</string>
+    <string name="keycaps_auto">自動</string>
+    <string name="keycaps_classic">經典</string>
+    <string name="keycaps_round">圓潤</string>
+    <string name="keycaps_raised">微浮</string>
+    <string name="keycaps_bare">無界</string>
+    <string name="keycaps_radius">按鍵圓角</string>
+    <string name="keycaps_default">預設</string>
+    <string name="keycaps_reset">恢復預設</string>
+    <string name="keycaps_preview">鍵盤預覽</string>
+    <string name="keycaps_qwerty">全鍵盤預覽</string>
+    <string name="keycaps_bare_hint">圖片、玻璃及低對比度配色下保留按鍵底色</string>
+    <string name="keycaps_raised_hint">啟用玻璃效果時省略投影</string>
+    <string name="keycaps_auto_hint">鍵帽隨配色變化</string>
+    <string name="keycaps_value">圓角 %1$d dp</string>
+    <string name="glass_strength">磨砂強度</string>
+    <string name="glass_local">柔霧底色</string>
+    <string name="glass_hint">預覽使用柔霧底色。鍵盤會在系統允許時模糊背後畫面。</string>
+    <string name="glass_hint_off">目前使用柔霧底色，不透出背後畫面。</string>
+</resources>

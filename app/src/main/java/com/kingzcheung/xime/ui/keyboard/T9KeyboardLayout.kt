@@ -617,7 +617,8 @@ private fun T9KeyboardContent(
                 digit = digit,
                 letters = digitLetters(digit),
                 onClick = onDigitClick,
-                backgroundColor = keyBackgroundColor, textColor = keyTextColor,
+                backgroundColor = LocalKeycaps.current.letterFill(keyBackgroundColor, keyTextColor),
+                textColor = keyTextColor,
                 modifier = modifier,
                 onPress = { onKeyPressDown?.invoke(digit) },
                 shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius,
@@ -643,7 +644,8 @@ private fun T9KeyboardContent(
                     if (!(state.isPressed && !state.isLongPress && state.pressedText != null))
                         onSwipeStateChange?.invoke(state, bounds)
                 },
-                backgroundColor = keyBackgroundColor, textColor = keyTextColor,
+                backgroundColor = LocalKeycaps.current.letterFill(keyBackgroundColor, keyTextColor),
+                textColor = keyTextColor,
                 modifier = modifier,
                 onPress = { onKeyPressDown?.invoke(digit) },
                 shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius,
@@ -801,17 +803,22 @@ private fun T9KeyboardContent(
                 shadowShapeRadius = shadowShapeRadius,
                 compactMode = compactMode,
             )
-            "enter" -> KeyButton(
-                text = uiState.enterKeyText,
-                onClick = { onKeyPress("enter") },
-                backgroundColor = specialKeyBackgroundColor,
-                textColor = specialKeyTextColor,
-                modifier = modifier,
-                onPress = { onKeyPressDown?.invoke("enter") },
-                shadowEnabled = shadowEnabled,
-                shadowElevation = shadowElevation,
-                shadowShapeRadius = shadowShapeRadius,
-            )
+            "enter" -> {
+                val style = enterKeyStyle(KeysConfigHelper.getT9KeyGesture(id))
+                CompositionLocalProvider(LocalKeyCornerRadius provides (style.cornerRadius ?: LocalKeyCornerRadius.current)) {
+                    KeyButton(
+                        text = uiState.enterKeyText,
+                        onClick = { onKeyPress("enter") },
+                        backgroundColor = style.background ?: specialKeyBackgroundColor,
+                        textColor = style.textColor ?: specialKeyTextColor,
+                        modifier = modifier,
+                        onPress = { onKeyPressDown?.invoke("enter") },
+                        shadowEnabled = shadowEnabled,
+                        shadowElevation = shadowElevation,
+                        shadowShapeRadius = style.cornerRadius ?: shadowShapeRadius,
+                    )
+                }
+            }
             else -> CustomKey(id, modifier)
         }
     }
@@ -1091,7 +1098,7 @@ private fun ResetKey(
     val currentOnClick by rememberUpdatedState(onClick)
     val currentOnPress by rememberUpdatedState(onPress)
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(shadowShapeRadius)
+    val shape = RoundedCornerShape(LocalKeyCornerRadius.current)
     val drawShadow = keyShadowEnabled(shadowEnabled)
     val shadowModifier = remember(drawShadow, shadowElevation, shadowShapeRadius, density, backgroundColor) {
         if (drawShadow) {

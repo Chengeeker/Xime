@@ -46,6 +46,15 @@ internal fun keyStyleOverride(
         ?.toKeyStyle(isDarkTheme, LocalKeyStyleColors.current)
         ?: KeyStyleOverride()
 
+/** 九键和笔画的按键配置与全键盘分开存放，保留单键覆盖。 */
+@Composable
+internal fun enterKeyStyle(binding: KeyBinding? = null): KeyStyleOverride {
+    val visuals = LocalKeycaps.current
+    if (visuals.enterBackground == Color.Unspecified) return KeyStyleOverride()
+    val custom = binding?.toKeyStyle(visuals.isDark, LocalKeyStyleColors.current)
+    return visuals.enterStyle(custom ?: KeyStyleOverride())
+}
+
 internal fun KeyBinding.toKeyStyle(isDarkTheme: Boolean, colors: KeyStyleColors): KeyStyleOverride {
     val spec = if (isDarkTheme) backgroundDark ?: background else background
     val bg = spec?.resolve(colors)

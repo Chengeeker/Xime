@@ -6,6 +6,7 @@ import com.kingzcheung.xime.i18n.tr
 
 import com.kingzcheung.xime.settings.SchemaInfo
 import com.kingzcheung.xime.settings.SettingsPreferences
+import com.kingzcheung.xime.settings.KeycapAppearance
 import com.kingzcheung.xime.speech.RecognitionState
 import com.kingzcheung.xime.keyboard.ToolbarButton
 import com.kingzcheung.xime.keyboard.ToolbarButtonItem
@@ -21,6 +22,7 @@ data class InputUIState(
     val enterKeyText: String = tr(R.string.s_fasong),
     val darkMode: Int = 0,
     val themeId: String = "ocean_blue",
+    val keycaps: KeycapAppearance = KeycapAppearance(),
     val isSttEnabled: Boolean = false,
     val keyboardHeightDp: Int = 0,
     val keyboardBottomPaddingDp: Int = 0,
@@ -28,6 +30,7 @@ data class InputUIState(
     val keyboardFlushBottom: Boolean = false,
     /** 键盘底板不透明度（已按深浅主题解析）；1 = 不透明。 */
     val glassAlpha: Float = 1f,
+    val glassStrength: Int = SettingsPreferences.DEFAULT_GLASS_STRENGTH,
     /** 键帽不透明度上限（已按深浅主题解析）；1 = 沿用颜色自带 alpha。 */
     val glassKeyAlpha: Float = 1f,
     /** 键盘左边距（dp）：>0 时键盘左缘内收（宽度调节的落盘值，左右独立可偏移）。 */

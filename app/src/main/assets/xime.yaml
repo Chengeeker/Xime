@@ -118,6 +118,86 @@ color_schemes:
       color: 0xE3E4E8
       color_dark: 0x1E1838
   
+  crystal_glass:
+    name: "雾透玻璃"
+    primary_color: 0x2869DD
+    keyboard_background:
+      type: solid
+      color: 0xE4E8ED
+      color_dark: 0x192128
+    key_bg_color: 0xFCFCFD
+    key_bg_color_dark: 0x30363F
+    special_key_bg_color: 0xCED4DA
+    special_key_bg_color_dark: 0x454E5B
+    key_text_color: 0x111318
+    key_text_color_dark: 0xF5F7FD
+    candidate_text_color: 0x181C24
+    candidate_text_color_dark: 0xF1F5FD
+    candidate_selected_text_color: 0x10459D
+    candidate_selected_text_color_dark: 0xE1ECFF
+    candidate_selected_bg_color: 0xDEEAFD
+    candidate_selected_bg_color_dark: 0x25446F
+
+  frost_mist:
+    name: "雾凇"
+    primary_color: 0x245BA4
+    keyboard_background:
+      type: solid
+      color: 0xE1E7EF
+      color_dark: 0x121821
+    key_bg_color: 0xFFFFFF
+    key_bg_color_dark: 0x273140
+    special_key_bg_color: 0xBBCFEA
+    special_key_bg_color_dark: 0x304E76
+    key_text_color: 0x142438
+    key_text_color_dark: 0xEDF4FF
+    candidate_text_color: 0x293A51
+    candidate_text_color_dark: 0xDFE9F8
+    candidate_selected_text_color: 0x134B91
+    candidate_selected_text_color_dark: 0xC3DDFF
+    candidate_selected_bg_color: 0xCBDDF6
+    candidate_selected_bg_color_dark: 0x23456E
+
+  pine_ink:
+    name: "松墨"
+    primary_color: 0x126856
+    keyboard_background:
+      type: solid
+      color: 0xDDEBE5
+      color_dark: 0x061310
+    key_bg_color: 0xFAFFFC
+    key_bg_color_dark: 0x1C302B
+    special_key_bg_color: 0xADDAC7
+    special_key_bg_color_dark: 0x235849
+    key_text_color: 0x122F27
+    key_text_color_dark: 0xE3F7ED
+    candidate_text_color: 0x1D3931
+    candidate_text_color_dark: 0xC6DFD4
+    candidate_selected_text_color: 0x0A5441
+    candidate_selected_text_color_dark: 0xA8F1D1
+    candidate_selected_bg_color: 0xB6E2CF
+    candidate_selected_bg_color_dark: 0x1D493D
+
+  amber_paper:
+    name: "琥珀纸"
+    primary_color: 0x9C471E
+    keyboard_background:
+      type: solid
+      color: 0xEFE6D7
+      color_dark: 0x1D1713
+    key_bg_color: 0xFFFCF5
+    key_bg_color_dark: 0x372D26
+    special_key_bg_color: 0xF4CA9E
+    special_key_bg_color_dark: 0x70432D
+    key_text_color: 0x3A2819
+    key_text_color_dark: 0xFFF0DE
+    candidate_text_color: 0x483627
+    candidate_text_color_dark: 0xE6D6C5
+    candidate_selected_text_color: 0x783711
+    candidate_selected_text_color_dark: 0xFFCA98
+    candidate_selected_bg_color: 0xF6D3AA
+    candidate_selected_bg_color_dark: 0x5A3624
+
   ocean_blue:
     name: "海洋蔚蓝"
     primary_color: 0x1A73E8
@@ -508,9 +588,7 @@ keyboard:
   #               深色底板透出亮内容更容易发脏，通常要比浅色高一些
   # blur_radius:  窗口模糊半径（0-150，默认 0 = 不申请窗口模糊）
   #               需要 Android 12+ 且系统允许窗口模糊。
-  #               ⚠️ 注意：系统只把「窗口背景模糊」给浮动窗口，输入法窗口类型（TYPE_INPUT_METHOD）
-  #               在 AOSP 与各家 ROM 上都拿不到，所以**多数机型上这个值不会真的产生模糊**，
-  #               只有透明度与圆角生效。保留该参数是为将来系统放开或个别 ROM 支持。
+  #               系统关闭模糊或输入法窗口不符合条件时采用不透明底板，避免透出文字。
   # corner_radius: 键盘底板顶部两角的圆角（dp，0 = 直角，上限 96）
   #                底部贴着屏幕边，不做圆角
   # 玻璃效果 = 把 alpha 调小；要模糊就再给 blur_radius 一个值

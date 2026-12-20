@@ -142,7 +142,7 @@ fun HandwritingKeyboardLayout(
     // 设备档（与 26 键 / 面板 / 九键 / 笔画同档）：底栏与右侧符号栏是定尺键面，
     // 按 [handwritingChromeFor] 取手机/平板两档，圆角/间距/外围留白与其它键盘一致。
     val tablet = isTablet()
-    val keyCornerRadius = keyCornerRadiusFor(KeysConfigHelper.getKeyboardKeyConfig(), "handwriting", tablet)
+    val keyCornerRadius = styledKeyRadius(KeysConfigHelper.getKeyboardKeyConfig(), "handwriting", tablet)
     val chrome = handwritingChromeFor(tablet, keyCornerRadius)
     val sheetWidth = chrome.sheetWidthDp.dp
     val barHeight = chrome.barHeightDp.dp
@@ -315,12 +315,24 @@ fun HandwritingKeyboardLayout(
                 .padding(start = sidePadding, end = sidePadding, bottom = buttonGap),
             horizontalArrangement = Arrangement.spacedBy(buttonGap)
         ) {
+            val enterStyle = enterKeyStyle()
             listOf(tr(R.string.s_fuhao) to "symbol", "123" to "number", tr(R.string.s_kongge) to "space",
                   "ABC" to "ime_switch", tr(R.string.s_huanxing) to "enter"
             ).forEachIndexed { i, (text, action) ->
                 val idx = i + 5
-                val bg = if (text == tr(R.string.s_fuhao) || text == tr(R.string.s_huanxing)) specialKeyBackgroundColor else keyBackgroundColor
-                val txtColor = if (text == tr(R.string.s_fuhao) || text == tr(R.string.s_huanxing)) specialKeyTextColor else keyTextColor
+                val bg = when (action) {
+                    "enter" -> enterStyle.background ?: specialKeyBackgroundColor
+                    "symbol" -> specialKeyBackgroundColor
+                    else -> keyBackgroundColor
+                }
+                val txtColor = when (action) {
+                    "enter" -> enterStyle.textColor ?: specialKeyTextColor
+                    "symbol" -> specialKeyTextColor
+                    else -> keyTextColor
+                }
+                val fill = if (action == "enter" && enterStyle.background != null) {
+                    glassFillPressed(bg, pressedButton == idx)
+                } else if (pressedButton == idx) Color(0x40000000) else bg
                 val w = when (text) {
                     tr(R.string.s_kongge) -> 1.8f
                     "123", "ABC" -> 0.7f
@@ -329,7 +341,7 @@ fun HandwritingKeyboardLayout(
                 Box(
                     modifier = Modifier.weight(w).fillMaxSize().padding(keyPadding)
                         .clip(RoundedCornerShape(keyCornerRadius))
-                        .background(if (pressedButton == idx) Color(0x40000000) else bg),
+                        .background(fill),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(text, color = txtColor, fontSize = buttonFontSize,

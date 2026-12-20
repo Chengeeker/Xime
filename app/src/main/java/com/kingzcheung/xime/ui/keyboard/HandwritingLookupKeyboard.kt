@@ -231,7 +231,18 @@ fun HandwritingLookupKeyboard(
             ) {
                 KeyButton(tr(R.string.s_fanhui), { onExit() }, specialKeyBgColor, specialKeyTextColor, Modifier.weight(1f), onPress = { onButtonFeedback?.invoke("exit") }, shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius)
                 Spacer(Modifier.weight(4f))
-                KeyButton(tr(R.string.s_huiche), { onKeyPress("enter") }, specialKeyBgColor, specialKeyTextColor, Modifier.weight(1f), onPress = { onButtonFeedback?.invoke("enter") }, shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius)
+                val enterStyle = enterKeyStyle()
+                KeyButton(
+                    text = tr(R.string.s_huiche),
+                    onClick = { onKeyPress("enter") },
+                    backgroundColor = enterStyle.background ?: specialKeyBgColor,
+                    textColor = enterStyle.textColor ?: specialKeyTextColor,
+                    modifier = Modifier.weight(1f),
+                    onPress = { onButtonFeedback?.invoke("enter") },
+                    shadowEnabled = shadowEnabled,
+                    shadowElevation = shadowElevation,
+                    shadowShapeRadius = shadowShapeRadius,
+                )
             }
         }
     }
