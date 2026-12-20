@@ -15,6 +15,10 @@ import com.kingzcheung.xime.settings.KeyboardShadowConfig
 import com.kingzcheung.xime.settings.KeysConfigHelper
 import com.kingzcheung.xime.ui.isTablet
 import com.kingzcheung.xime.ui.theme.GboardStyle
+import com.kingzcheung.xime.ui.theme.CRYSTAL_GLASS_ID
+import com.kingzcheung.xime.ui.theme.GlassAppearance
+import com.kingzcheung.xime.ui.theme.glassActionColor
+import com.kingzcheung.xime.ui.theme.glassActionText
 import com.kingzcheung.xime.ui.theme.KeyboardThemes
 import com.kingzcheung.xime.ui.theme.LocalGboardStyle
 
@@ -31,7 +35,7 @@ internal data class KeycapVisuals(
 ) {
     fun enterStyle(style: KeyStyleOverride): KeyStyleOverride {
         if (enterBackground == Color.Unspecified || style.background != null) return style
-        return style.copy(background = enterBackground, textColor = Color.White)
+        return style.copy(background = enterBackground, textColor = glassActionText(enterBackground))
     }
 
     fun letterLabel(key: String, label: String, isAsciiMode: Boolean, isShifted: Boolean): String =
@@ -68,9 +72,10 @@ internal fun resolveKeycapVisuals(
     tablet: Boolean,
     backdrop: Color = Color.Unspecified,
     isDark: Boolean = false,
+    accent: Int = GlassAppearance.BLUE,
 ): KeycapVisuals {
     val style = appearance.style
-    val crystalTheme = themeId == "crystal_glass"
+    val crystalTheme = themeId == CRYSTAL_GLASS_ID
     val crystal = crystalTheme && style == KeycapStyle.AUTO
     val rounded = style == KeycapStyle.ROUND || (style == KeycapStyle.AUTO && GboardStyle.matches(themeId))
     val custom = appearance.radius in 0..KeycapAppearance.MAX_RADIUS
@@ -89,11 +94,7 @@ internal fun resolveKeycapVisuals(
         customRadius = custom,
         backdrop = backdrop,
         crystal = crystal,
-        enterBackground = when {
-            !crystalTheme -> Color.Unspecified
-            isDark -> Color(0xFF2864DA)
-            else -> Color(0xFF3578F6)
-        },
+        enterBackground = if (crystalTheme) glassActionColor(accent, isDark) else Color.Unspecified,
         isDark = isDark,
     )
 }
@@ -106,16 +107,17 @@ internal fun ProvideKeycaps(
     isDark: Boolean,
     appearance: KeycapAppearance,
     glass: Boolean = false,
+    accent: Int = KeyboardThemes.glassAppearance.accent,
     content: @Composable () -> Unit,
 ) {
     val tablet = isTablet()
     val theme = KeyboardThemes.getThemeById(themeId)
-    val visuals = remember(appearance, themeId, theme, isDark, tablet, glass) {
+    val visuals = remember(appearance, themeId, theme, isDark, tablet, glass, accent) {
         // 图片、玻璃与渐变不能保证整行对比度，保留原键底。
         val type = theme.keyboardBackground?.type
-        val backdrop = if (glass || (type != null && type != "solid")) Color.Unspecified
+        val backdrop = if (glass || themeId == CRYSTAL_GLASS_ID || (type != null && type != "solid")) Color.Unspecified
             else KeyboardThemes.getKeyboardBackgroundColor(themeId, isDark)
-        resolveKeycapVisuals(appearance, themeId, tablet, backdrop, isDark)
+        resolveKeycapVisuals(appearance, themeId, tablet, backdrop, isDark, accent)
     }
     CompositionLocalProvider(
         LocalKeycaps provides visuals,

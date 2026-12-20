@@ -27,6 +27,7 @@ fun Modifier.keyboardSurface(
     alpha: Float,
     cornerRadius: Int,
     strength: Int = 65,
+    appearance: GlassAppearance = GlassAppearance(),
 ): Modifier {
     val tint = alpha.coerceIn(0f, 1f)
     if (themeId != CRYSTAL_GLASS_ID) {
@@ -38,7 +39,10 @@ fun Modifier.keyboardSurface(
             cornerRadius,
         )
     }
-    if (tint == 1f) return crystalSample(dark, strength, cornerRadius)
+    if (tint == 1f) return crystalSample(dark, strength, cornerRadius, appearance)
+    if (appearance.mode != GlassMode.FROSTED) {
+        return keyboardOptics(dark, tint, strength, cornerRadius, appearance)
+    }
 
     // 窗口已模糊时只铺一层薄雾，让实际底色透过来。
     val veil = (if (dark) Color(0xFF202329) else Color(0xFFF3F5F7)).copy(alpha = tint)
@@ -85,35 +89,50 @@ internal fun crystalPalette(dark: Boolean, strength: Int): CrystalPalette {
 
 // 预览与无系统模糊时共用。以底板宽高归一化，横屏和平板上保留色块位置。
 @Composable
-fun Modifier.crystalSample(dark: Boolean, strength: Int, cornerRadius: Int): Modifier =
-    drawWithCache {
-        val palette = crystalPalette(dark, strength)
-        val unit = Size(1f, 1f)
-        fun wash(color: Color, x: Float, y: Float) = Brush.radialGradient(
-            0f to color,
-            0.25f to color.copy(alpha = 0.86f),
-            0.72f to color.copy(alpha = 0.17f),
-            1f to color.copy(alpha = 0f),
-            center = Offset(x, y),
-            radius = palette.radius,
-        )
-        val rose = wash(palette.rose, 0.06f, 0.06f)
-        val sky = wash(palette.sky, 0.92f, 0.08f)
-        val mint = wash(palette.mint, 0.14f, 1f)
+fun Modifier.crystalSample(
+    dark: Boolean,
+    strength: Int,
+    cornerRadius: Int,
+    appearance: GlassAppearance = GlassAppearance(),
+): Modifier {
+    if (appearance.mode != GlassMode.FROSTED) {
+        return keyboardOptics(dark, 1f, strength, cornerRadius, appearance)
+    }
+    return drawWithCache {
+        val wash = crystalWash(crystalPalette(dark, strength))
         val glint = Color.White.copy(alpha = if (dark) 0.15f else 0.55f)
         val edge = Size(size.width, 0.75.dp.toPx().coerceAtMost(size.height))
         keyboardBackdrop(cornerRadius) {
-            drawRect(palette.base)
-            if (size.width > 0f && size.height > 0f) {
-                scale(size.width, size.height, pivot = Offset.Zero) {
-                    drawRect(rose, size = unit)
-                    drawRect(sky, size = unit)
-                    drawRect(mint, size = unit)
-                }
-                drawRect(glint, size = edge)
+            wash()
+            drawRect(glint, size = edge)
+        }
+    }
+}
+
+internal fun crystalWash(palette: CrystalPalette): DrawScope.() -> Unit {
+    val unit = Size(1f, 1f)
+    fun wash(color: Color, x: Float, y: Float) = Brush.radialGradient(
+        0f to color,
+        0.25f to color.copy(alpha = 0.86f),
+        0.72f to color.copy(alpha = 0.17f),
+        1f to color.copy(alpha = 0f),
+        center = Offset(x, y),
+        radius = palette.radius,
+    )
+    val rose = wash(palette.rose, 0.06f, 0.06f)
+    val sky = wash(palette.sky, 0.92f, 0.08f)
+    val mint = wash(palette.mint, 0.14f, 1f)
+    return {
+        drawRect(palette.base)
+        if (size.width > 0f && size.height > 0f) {
+            scale(size.width, size.height, pivot = Offset.Zero) {
+                drawRect(rose, size = unit)
+                drawRect(sky, size = unit)
+                drawRect(mint, size = unit)
             }
         }
     }
+}
 
 /** 只在绘制底板时裁剪，按键和上浮气泡不受影响。 */
 internal fun CacheDrawScope.keyboardBackdrop(
@@ -122,8 +141,13 @@ internal fun CacheDrawScope.keyboardBackdrop(
 ): DrawResult {
     val radius = minOf(cornerRadius.dp.toPx(), size.width / 2f, size.height)
     if (radius <= 0f) return onDrawBehind(paint)
+    val outline = keyboardOutline(radius)
+    return onDrawBehind { clipPath(outline) { paint() } }
+}
+
+internal fun CacheDrawScope.keyboardOutline(radius: Float): Path {
     val top = CornerRadius(radius, radius)
-    val outline = Path().apply {
+    return Path().apply {
         addRoundRect(
             RoundRect(
                 left = 0f,
@@ -135,5 +159,4 @@ internal fun CacheDrawScope.keyboardBackdrop(
             )
         )
     }
-    return onDrawBehind { clipPath(outline) { paint() } }
 }

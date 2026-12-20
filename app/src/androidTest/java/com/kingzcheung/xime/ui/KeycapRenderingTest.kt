@@ -25,6 +25,9 @@ import com.kingzcheung.xime.ui.keyboard.KeyboardCallbacks
 import com.kingzcheung.xime.ui.keyboard.KeyboardLayout
 import com.kingzcheung.xime.ui.keyboard.ProvideKeycaps
 import com.kingzcheung.xime.ui.theme.CRYSTAL_GLASS_ID
+import com.kingzcheung.xime.ui.theme.GlassAppearance
+import com.kingzcheung.xime.ui.theme.GlassMode
+import com.kingzcheung.xime.ui.theme.LucentGlass
 import com.kingzcheung.xime.ui.theme.keyboardSurface
 import com.kingzcheung.xime.ui.theme.XimeTheme
 import com.kingzcheung.xime.viewmodel.KeyboardUiState
@@ -39,19 +42,51 @@ class KeycapRenderingTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
+    fun customOpticsChangePixelsInBothLocalAndTranslucentLayers() {
+        var lens by mutableStateOf(LucentGlass())
+        var opacity by mutableStateOf(1f)
+        compose.setContent {
+            Box(
+                Modifier.fillMaxWidth().height(184.dp).testTag("surface")
+                    .keyboardSurface(CRYSTAL_GLASS_ID, false, opacity, 18,
+                        appearance = GlassAppearance(mode = GlassMode.CUSTOM, custom = lens)),
+            )
+        }
+        val surface = compose.onNodeWithTag("surface")
+        fun snapshot(config: LucentGlass): Bitmap {
+            compose.runOnIdle { lens = config }
+            return surface.captureToImage().asAndroidBitmap()
+        }
+        val base = LucentGlass(refraction = 120, dispersion = 0, blur = 0f, highlight = 0)
+        for (alpha in listOf(1f, 0.56f)) {
+            compose.runOnIdle { opacity = alpha }
+            val reference = snapshot(base)
+            for (setting in listOf(
+                base.copy(refraction = 0),
+                base.copy(dispersion = 220),
+                base.copy(blur = 16f),
+                base.copy(highlight = 175),
+            )) {
+                assertFalse("$alpha $setting", reference.sameAs(snapshot(setting)))
+            }
+        }
+    }
+
+    @Test
     fun stylesChangeRealKeysWithoutMovingTheirTouchTargets() {
         val presses = mutableListOf<String>()
         var current by mutableStateOf(KeycapAppearance())
         var themeId by mutableStateOf("frost_mist")
         var dark by mutableStateOf(false)
+        var glass by mutableStateOf(GlassAppearance())
         val test = InstrumentationRegistry.getInstrumentation()
         val saveEvidence = InstrumentationRegistry.getArguments().getString("captureKeyboard") == "true"
         compose.setContent {
             XimeTheme(darkTheme = dark, themeId = themeId) {
-                ProvideKeycaps(themeId, dark, current, glass = themeId == CRYSTAL_GLASS_ID) {
+                ProvideKeycaps(themeId, dark, current, glass = themeId == CRYSTAL_GLASS_ID, accent = glass.accent) {
                     Box(
                         Modifier.fillMaxWidth().height(244.dp).testTag("keyboard")
-                            .keyboardSurface(themeId, dark, 1f, 0),
+                            .keyboardSurface(themeId, dark, 1f, 0, appearance = glass),
                     ) {
                         KeyboardLayout(
                             onKeyPress = { presses.add(it) },
@@ -80,10 +115,18 @@ class KeycapRenderingTest {
             Triple("frost_mist", true, KeycapAppearance(KeycapStyle.ROUND)),
             Triple(CRYSTAL_GLASS_ID, false, KeycapAppearance()),
             Triple(CRYSTAL_GLASS_ID, true, KeycapAppearance()),
+            Triple(CRYSTAL_GLASS_ID, false, KeycapAppearance()),
+            Triple(CRYSTAL_GLASS_ID, true, KeycapAppearance()),
         ).forEachIndexed { index, (id, night, keycaps) ->
+            val next = when (index) {
+                10 -> GlassAppearance(mode = GlassMode.CLASSIC, accent = 0x158767)
+                11 -> GlassAppearance(mode = GlassMode.CUSTOM, accent = 0xA25BE8, custom = LucentGlass(140, 195, 4f, 160))
+                else -> GlassAppearance()
+            }
             compose.runOnIdle {
                 current = keycaps
                 dark = night
+                glass = next
                 themeId = id
             }
             val bitmap = keyboard.captureToImage().asAndroidBitmap()

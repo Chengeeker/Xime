@@ -18,4 +18,10 @@
     <string name="glass_local">柔雾底色</string>
     <string name="glass_hint">预览使用柔雾底色。键盘会在系统允许时模糊背后画面。</string>
     <string name="glass_hint_off">当前使用柔雾底色，不透出背后画面。</string>
+    <string name="glass_accent">强调色</string>
+    <string name="glass_mix">调色</string>
+    <string name="glass_collapse">收起</string>
+    <string name="glass_red">红</string>
+    <string name="glass_green">绿</string>
+    <string name="glass_blue">蓝</string>
 </resources>

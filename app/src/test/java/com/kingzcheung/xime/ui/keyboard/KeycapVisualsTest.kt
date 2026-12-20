@@ -91,7 +91,7 @@ class KeycapVisualsTest {
             assertEquals(style == KeycapStyle.AUTO, light.crystal)
             assertEquals(3.dp, dark.radiusFor(config, "qwerty", true))
             assertEquals(7.dp, light.enterStyle(radiusOnly).cornerRadius)
-            assertEquals(Color(0xFF3578F6), light.enterStyle(radiusOnly).background)
+            assertEquals(Color(0xFF306FEC), light.enterStyle(radiusOnly).background)
             assertEquals(Color(0xFF2864DA), dark.enterStyle(radiusOnly).background)
             assertEquals(Color.White, light.enterStyle(radiusOnly).textColor)
             assertEquals(Color.White, dark.enterStyle(radiusOnly).textColor)

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="glass_options_title">液態玻璃樣式</string>
+    <string name="glass_options_frosted">通透磨砂</string>
+    <string name="glass_options_classic">經典玻璃</string>
+    <string name="glass_options_custom">自訂</string>
+    <string name="glass_options_frosted_hint">底色更厚實，文字更清晰。</string>
+    <string name="glass_options_classic_hint">透出更多背景，文字對比度較低。</string>
+    <string name="glass_options_draft_hint">點按「應用」後才會儲存玻璃參數和方案。</string>
+    <string name="glass_options_refraction">折射</string>
+    <string name="glass_options_dispersion_hint">將折射調高即可看見色散效果。</string>
+    <string name="glass_options_dispersion">色散</string>
+    <string name="glass_options_blur">模糊</string>
+    <string name="glass_options_highlight">高光</string>
+    <string name="glass_options_active">目前方案「%1$s」</string>
+    <string name="glass_options_reset">重設玻璃參數</string>
+    <string name="glass_options_presets">我的方案</string>
+    <string name="glass_options_save">儲存為方案</string>
+    <string name="glass_options_name">方案名稱</string>
+    <string name="glass_options_length">請輸入 1 至 %1$d 個字元</string>
+    <string name="glass_options_limit">最多可儲存 %1$d 個方案，可輸入現有名稱來覆寫</string>
+    <string name="glass_options_unchanged">同名方案的參數相同</string>
+    <string name="glass_options_exists">已有同名方案，更改名稱可另存為新方案</string>
+    <string name="glass_options_overwrite">覆寫方案？</string>
+    <string name="glass_options_overwrite_message">要以目前的玻璃參數取代「%1$s」的參數嗎？</string>
+    <string name="glass_options_replace">覆寫</string>
+    <string name="glass_options_remove_name">刪除方案「%1$s」</string>
+    <string name="glass_options_delete">刪除方案？</string>
+    <string name="glass_options_delete_message">刪除「%1$s」後，會保留目前的玻璃效果。</string>
+    <string name="glass_options_summary">折射 %1$d%% · 色散 %2$d%%\n模糊 %3$s · 高光 %4$d%%</string>
+    <string name="glass_reset_strength">重設磨砂</string>
+</resources>

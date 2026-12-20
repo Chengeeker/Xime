@@ -94,6 +94,7 @@ fun ThemeSettingsContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     KeyboardThemeCard(
+                        glassStrength = uiState.glassStrength,
                         theme = currentTheme,
                         isSelected = uiState.darkMode == 2,
                         onClick = {
@@ -176,6 +177,7 @@ fun ThemeSettingsContent(
                     ) {
                         rowThemes.forEach { theme ->
                             KeyboardThemeCard(
+                                glassStrength = uiState.glassStrength,
                                 theme = theme,
                                 isSelected = uiState.colorTheme == theme.id,
                                 onClick = {
@@ -213,8 +215,9 @@ fun ThemeSettingsContent(
                 initialKeycaps = uiState.keycaps,
                 darkMode = uiState.darkMode,
                 initialStrength = uiState.glassStrength,
-                onApply = { keycaps, strength ->
-                    viewModel.applyAppearance(if (editingKeycaps) uiState.colorTheme else theme.id, keycaps, strength)
+                initialGlass = uiState.glass,
+                onApply = { keycaps, strength, glass ->
+                    viewModel.applyAppearance(if (editingKeycaps) uiState.colorTheme else theme.id, keycaps, strength, glass)
                     previewId = null
                     onThemeChanged()
                 },

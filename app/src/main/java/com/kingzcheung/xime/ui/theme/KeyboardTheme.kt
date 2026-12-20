@@ -1,6 +1,8 @@
 package com.kingzcheung.xime.ui.theme
 
 import android.content.Context
+import android.content.SharedPreferences
+import com.kingzcheung.xime.settings.SettingsPreferences
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -133,7 +135,28 @@ object KeyboardThemes {
     private var themesMapCache: Map<String, KeyboardColorScheme> = (defaultThemes + GboardStyle.theme).associateBy { it.id }
 
     /** 从配置文件加载主题覆盖项。应在 Application.onCreate 中调用。 */
+    var glassAppearance by mutableStateOf(GlassAppearance())
+        private set
+    private var glassBase: KeyboardColorScheme? = null
+    private val appearanceListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key == null || key == SettingsPreferences.KEY_GLASS_APPEARANCE) {
+            val next = SettingsPreferences.getGlassAppearance(prefs)
+            val changed = next.accent != glassAppearance.accent
+            glassAppearance = next
+            if (changed) {
+                val glass = glassBase?.withGlassAccent(next.accent)
+                if (glass != null) {
+                    val updated = themesCache.map { if (it.id == CRYSTAL_GLASS_ID) glass else it }
+                    themesMapCache = updated.associateBy { it.id }
+                    themesCache = updated
+                }
+            }
+        }
+    }
+
     fun initFromConfig(context: Context) {
+        glassAppearance = SettingsPreferences.getGlassAppearance(context)
+        SettingsPreferences.getPrefsPublic(context).registerOnSharedPreferenceChangeListener(appearanceListener)
         reload(context)
     }
 
@@ -150,8 +173,11 @@ object KeyboardThemes {
             .filterKeys { it !in existingIds && GboardStyle.canonicalThemeId(it) != GboardStyle.DYNAMIC_THEME_ID }
             .map { (id, entry) -> buildSchemeFromConfig(context, id, entry) }
             .filterNotNull()
-        themesCache = overridden + newThemes + listOfNotNull(GboardStyle.dynamicTheme(context))
-        themesMapCache = themesCache.associateBy { it.id }
+        glassBase = newThemes.firstOrNull { it.id == CRYSTAL_GLASS_ID }
+        val updated = overridden + newThemes.map { it.withGlassAccent(glassAppearance.accent) } +
+            listOfNotNull(GboardStyle.dynamicTheme(context))
+        themesMapCache = updated.associateBy { it.id }
+        themesCache = updated
     }
 
     /**
@@ -453,6 +479,9 @@ object KeyboardThemes {
     val themes: List<KeyboardColorScheme>
         get() = themesCache
 
+    internal fun previewTheme(theme: KeyboardColorScheme, draft: GlassAppearance): KeyboardColorScheme =
+        if (theme.id == CRYSTAL_GLASS_ID) (glassBase ?: theme).withGlassAccent(draft.accent) else theme
+
     fun getThemeById(id: String): KeyboardColorScheme {
         // 先读一次状态化缓存建立 Compose 订阅，动态配色重建后 UI 自动重组
         val cache = themesCache
@@ -586,6 +615,7 @@ object KeyboardThemes {
 
     /** 返回 color_schemes 中显式定义的候选选中文字色，未定义返回 null。 */
     fun getCandidateSelectedTextColorOverride(themeId: String, isDark: Boolean): Color? {
+        if (themeId == CRYSTAL_GLASS_ID) return getCandidateSelectedTextColor(themeId, isDark)
         dynamicThemeColor(themeId) { if (isDark) it.candidateSelectedTextColorDark else it.candidateSelectedTextColorLight }?.let { return it }
         val entry = configOverrides[themeId] ?: return null
         return if (isDark) {

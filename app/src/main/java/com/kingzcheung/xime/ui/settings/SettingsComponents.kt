@@ -68,6 +68,7 @@ import com.kingzcheung.xime.ui.theme.KeyboardColorScheme
 import com.kingzcheung.xime.ui.theme.KeyboardThemes
 import com.kingzcheung.xime.ui.theme.CRYSTAL_GLASS_ID
 import com.kingzcheung.xime.ui.theme.keyboardSurface
+import com.kingzcheung.xime.ui.theme.glassActionColor
 
 @Composable
 fun SettingsSection(
@@ -817,6 +818,7 @@ fun KeyboardThemeCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     title: String? = null,
+    glassStrength: Int = 65,
 ) {
     val kbColors = KeysConfigHelper.getKeyboardColors()
     val longToColor: (Long) -> Color = { if (it > 0xFFFFFF) Color(it) else Color(0xFF000000 or it) }
@@ -859,6 +861,7 @@ fun KeyboardThemeCard(
                             .weight(1f)
                             .fillMaxHeight(),
                         themeId = theme.id,
+                        glassStrength = glassStrength,
                         isDark = false,
                         accentColor = theme.accentLight,
                         keyColor = globalKeyBgLight,
@@ -870,6 +873,7 @@ fun KeyboardThemeCard(
                             .weight(1f)
                             .fillMaxHeight(),
                         themeId = theme.id,
+                        glassStrength = glassStrength,
                         isDark = true,
                         accentColor = theme.accentDark,
                         keyColor = globalKeyBgDark,
@@ -905,6 +909,7 @@ fun KeyboardThemeCard(
 
 @Composable
 private fun ThemeHalfPreview(
+    glassStrength: Int = 65,
     modifier: Modifier = Modifier,
     themeId: String,
     isDark: Boolean,
@@ -922,7 +927,8 @@ private fun ThemeHalfPreview(
     Box(
         modifier = modifier
             .clip(shape)
-            .keyboardSurface(themeId, isDark, alpha = 1f, cornerRadius = 0)
+            .keyboardSurface(themeId, isDark, alpha = 1f, cornerRadius = 0,
+                strength = glassStrength, appearance = KeyboardThemes.glassAppearance)
             .padding(4.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -963,7 +969,8 @@ private fun ThemeHalfPreview(
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(1.5.dp))
                                 .background(when {
-                                    isSpecial && themeId == CRYSTAL_GLASS_ID && !isLeft -> Color(0xFF2864DA)
+                                    isSpecial && themeId == CRYSTAL_GLASS_ID && !isLeft ->
+                                        glassActionColor(KeyboardThemes.glassAppearance.accent, true)
                                     isSpecial -> specialKeyColor
                                     else -> keyColor
                                 })

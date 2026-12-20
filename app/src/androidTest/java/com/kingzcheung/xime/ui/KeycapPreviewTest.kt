@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
@@ -28,6 +29,7 @@ import com.kingzcheung.xime.ui.settings.ThemePreviewSheet
 import com.kingzcheung.xime.ui.settings.ThemeSettingsContent
 import com.kingzcheung.xime.ui.theme.CRYSTAL_GLASS_ID
 import com.kingzcheung.xime.ui.theme.GboardStyle
+import com.kingzcheung.xime.ui.theme.GlassMode
 import com.kingzcheung.xime.ui.theme.KeyboardThemes
 import com.kingzcheung.xime.ui.theme.XimeTheme
 import org.junit.Assert.assertEquals
@@ -57,7 +59,7 @@ class KeycapPreviewTest {
     fun settingsPersistOnlyTheAppliedStyleAndRadius() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = SettingsPreferences.getPrefsPublic(context)
-        val keys = listOf("keyboard_theme", SettingsPreferences.KEY_KEYCAP_STYLE, SettingsPreferences.KEY_KEYCAP_RADIUS, SettingsPreferences.KEY_GLASS_STRENGTH)
+        val keys = listOf("keyboard_theme", SettingsPreferences.KEY_KEYCAP_STYLE, SettingsPreferences.KEY_KEYCAP_RADIUS, SettingsPreferences.KEY_GLASS_APPEARANCE, SettingsPreferences.KEY_GLASS_STRENGTH)
         val original = keys.associateWith { prefs.all[it] }
         val theme = GboardStyle.canonicalThemeId(SettingsPreferences.getKeyboardTheme(context))
         val before = SettingsPreferences.getKeycaps(context)
@@ -108,35 +110,62 @@ class KeycapPreviewTest {
         val prefs = SettingsPreferences.getPrefsPublic(context)
         val keys = listOf(
             "keyboard_theme", SettingsPreferences.KEY_KEYCAP_STYLE,
-            SettingsPreferences.KEY_KEYCAP_RADIUS, SettingsPreferences.KEY_GLASS_STRENGTH,
+            SettingsPreferences.KEY_KEYCAP_RADIUS, SettingsPreferences.KEY_GLASS_APPEARANCE, SettingsPreferences.KEY_GLASS_STRENGTH,
         )
         val original = keys.associateWith { prefs.all[it] }
         val theme = KeyboardThemes.getThemeById(CRYSTAL_GLASS_ID)
         assertEquals(CRYSTAL_GLASS_ID, theme.id)
         try {
+            prefs.edit().remove(SettingsPreferences.KEY_GLASS_APPEARANCE)
+                .remove(SettingsPreferences.KEY_GLASS_STRENGTH).commit()
+            val baseline = keys.associateWith { prefs.all[it] }
             compose.setContent { XimeTheme { ThemeSettingsContent(onBack = {}) } }
             compose.onNodeWithContentDescription(theme.name).performScrollTo().performClick()
+            compose.onNodeWithText(tr(R.string.glass_options_frosted)).performScrollTo().assertIsSelected()
+            captureSheet("glass-frosted")
+            compose.onNodeWithContentDescription("#158767").performScrollTo().performClick()
+            compose.onNodeWithText(tr(R.string.glass_options_classic)).performScrollTo().performClick()
+            captureSheet("glass-classic")
+            compose.onNodeWithText(tr(R.string.glass_mix)).performScrollTo().performClick()
+            compose.onNodeWithContentDescription(tr(R.string.glass_red)).performScrollTo()
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(34f) }
+            compose.onNodeWithText("#228767").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(tr(R.string.glass_collapse)).performScrollTo().performClick()
+            compose.onNodeWithText(tr(R.string.glass_options_custom)).performScrollTo().performClick()
+            compose.onNodeWithContentDescription(tr(R.string.glass_options_refraction)).performScrollTo()
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(126f) }
+            captureSheet("glass-optics")
             compose.onNodeWithContentDescription(tr(R.string.glass_strength)).performScrollTo()
                 .performSemanticsAction(SemanticsActions.SetProgress) { it(80f) }
-            compose.onNodeWithText("80%").assertIsDisplayed()
+            compose.onAllNodes(hasText("80%")).let { nodes -> nodes[nodes.fetchSemanticsNodes().lastIndex].performScrollTo().assertIsDisplayed() }
             captureSheet("glass-light")
-            compose.onNode(hasText(tr(R.string.s_shense)) and androidx.compose.ui.test.isSelectable())
-                .performScrollTo().performClick()
+            compose.onNode(hasText(tr(R.string.s_shense)) and androidx.compose.ui.test.isSelectable()).apply {
+                if (!isDisplayed()) performScrollTo()
+                performClick()
+            }
             compose.waitForIdle()
             captureSheet("glass-dark")
-            assertEquals(original, keys.associateWith { prefs.all[it] })
+            assertEquals(baseline, keys.associateWith { prefs.all[it] })
             compose.onNodeWithText(tr(R.string.s_yingyong)).assertIsDisplayed().performClick()
             compose.waitForIdle()
             assertEquals(CRYSTAL_GLASS_ID, SettingsPreferences.getKeyboardTheme(context))
             assertEquals(80, SettingsPreferences.getGlassStrength(context))
             compose.onNodeWithText(tr(R.string.keycaps_title)).performScrollTo().performClick()
-            compose.onNodeWithText("80%").performScrollTo().assertIsDisplayed()
+            val saved = SettingsPreferences.getGlassAppearance(context)
+            assertEquals(GlassMode.CUSTOM, saved.mode)
+            assertEquals(0x228767, saved.accent)
+            assertEquals(126, saved.custom.refraction)
+            assertEquals(saved, KeyboardThemes.glassAppearance)
+            compose.onNodeWithText("#228767").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(tr(R.string.glass_options_custom)).performScrollTo().assertIsSelected()
+            compose.onNodeWithText(tr(R.string.glass_options_classic)).performScrollTo().performClick()
             compose.onNodeWithContentDescription(tr(R.string.glass_strength)).performScrollTo()
                 .performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
-            compose.onNodeWithText(tr(R.string.glass_local)).assertIsDisplayed()
+            compose.onNodeWithText(tr(R.string.glass_local)).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText(tr(R.string.s_quxiao)).performClick()
             compose.waitForIdle()
             assertEquals(80, SettingsPreferences.getGlassStrength(context))
+            assertEquals(saved, SettingsPreferences.getGlassAppearance(context))
         } finally {
             val editor = prefs.edit()
             original.forEach { (key, value) ->
@@ -159,7 +188,7 @@ class KeycapPreviewTest {
                     theme = KeyboardThemes.getThemeById("frost_mist"),
                     initialKeycaps = KeycapAppearance(),
                     darkMode = 0,
-                    onApply = { choice, _ -> applied = choice },
+                    onApply = { choice, _, _ -> applied = choice },
                     onDismiss = {},
                 )
             }
@@ -186,7 +215,7 @@ class KeycapPreviewTest {
                     theme = KeyboardThemes.getThemeById("pine_ink"),
                     initialKeycaps = KeycapAppearance(KeycapStyle.ROUND, 18),
                     darkMode = 1,
-                    onApply = { choice, _ -> applied = choice },
+                    onApply = { choice, _, _ -> applied = choice },
                     onDismiss = { open = false },
                 )
             }

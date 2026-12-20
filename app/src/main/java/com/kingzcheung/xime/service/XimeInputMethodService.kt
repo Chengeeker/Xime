@@ -1640,8 +1640,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 val isHandwritingMode = (page as? com.kingzcheung.xime.keyboard.KeyboardPage.Main)?.type == com.kingzcheung.xime.keyboard.MainType.HANDWRITING
                 val isDarkTheme = isDarkTheme()
                 val base = glassBase.value
-                val glass = remember(state.themeId, state.glassStrength, base) {
-                    KeyboardGlass.resolve(state.themeId, base, state.glassStrength)
+                val appearance = KeyboardThemes.glassAppearance
+                val glass = remember(state.themeId, state.glassStrength, base, appearance.mode) {
+                    KeyboardGlass.resolve(state.themeId, base, state.glassStrength, appearance)
                 }
                 val screenHeightDp = resources.configuration.screenHeightDp
                 val physicalScreenDp = (resources.displayMetrics.heightPixels / resources.displayMetrics.density).roundToInt()
@@ -1882,7 +1883,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                     .align(androidx.compose.ui.Alignment.BottomCenter)
                                     .keyboardSurface(
                                         state.themeId, isDark, state.glassAlpha,
-                                        glass.background.cornerRadius, state.glassStrength,
+                                        glass.background.cornerRadius, state.glassStrength, appearance,
                                     )
                             )
                         }
@@ -2852,7 +2853,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val dark = isDarkTheme()
         KeysConfigHelper.refreshGlassConfig(this)
         glassBase.value = KeysConfigHelper.getKeyboardGlass()
-        val glass = KeyboardGlass.resolve(state.themeId, glassBase.value, state.glassStrength)
+        val glass = KeyboardGlass.resolve(state.themeId, glassBase.value, state.glassStrength, KeyboardThemes.glassAppearance)
         val keyAlpha = if (state.isFloatingMode || state.isCompact) 1f else glass.key.alphaFor(dark) / 100f
         if (keyAlpha != state.glassKeyAlpha) uiState.value = state.copy(glassKeyAlpha = keyAlpha)
         if (state.isFloatingMode || state.isCompact) glassWindow.apply(GlassWindowPlan())

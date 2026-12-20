@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,6 +86,7 @@ import com.kingzcheung.xime.ui.theme.LocalGboardStyle
 import com.kingzcheung.xime.ui.theme.LocalGlassKeyAlpha
 import com.kingzcheung.xime.ui.theme.hapticAction
 import com.kingzcheung.xime.ui.theme.CRYSTAL_GLASS_ID
+import com.kingzcheung.xime.ui.theme.GlassAppearance
 import com.kingzcheung.xime.ui.theme.KeyboardGlass
 import com.kingzcheung.xime.ui.theme.keyboardSurface
 import com.kingzcheung.xime.viewmodel.ShiftMode
@@ -97,13 +100,19 @@ fun ThemePreviewSheet(
     initialKeycaps: KeycapAppearance,
     darkMode: Int,
     initialStrength: Int = SettingsPreferences.DEFAULT_GLASS_STRENGTH,
-    onApply: (KeycapAppearance, Int) -> Unit,
+    initialGlass: GlassAppearance = GlassAppearance(),
+    onApply: (KeycapAppearance, Int, GlassAppearance) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var styleId by rememberSaveable(theme.id) { mutableStateOf(initialKeycaps.style.id) }
     var radius by rememberSaveable(theme.id) { mutableIntStateOf(initialKeycaps.radius) }
     var strength by rememberSaveable(theme.id) { mutableIntStateOf(initialStrength) }
+    var appearance by rememberSaveable(
+        theme.id,
+        stateSaver = Saver<GlassAppearance, String>({ it.encode() }, { GlassAppearance.decode(it) }),
+    ) { mutableStateOf(initialGlass) }
     val draft = KeycapAppearance.fromPrefs(styleId, radius)
+    val previewTheme = remember(theme, appearance.accent) { KeyboardThemes.previewTheme(theme, appearance) }
     val initialDark = if (darkMode == 2) isSystemInDarkTheme() else darkMode == 1
     val pager = rememberPagerState(initialPage = if (initialDark) 1 else 0, pageCount = { 2 })
     val scope = rememberCoroutineScope()
@@ -119,8 +128,11 @@ fun ThemePreviewSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            val pinPreview = theme.id == CRYSTAL_GLASS_ID && !landscape &&
+                config.screenHeightDp.dp >= previewHeight + 390.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
             Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                Modifier.weight(1f, fill = false)
+                    .then(if (pinPreview) Modifier else Modifier.verticalScroll(rememberScrollState())),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -168,12 +180,19 @@ fun ThemePreviewSheet(
                     state = pager,
                     modifier = Modifier.fillMaxWidth().height(previewHeight),
                 ) { page ->
-                    ThemeKeyboardPreview(theme, page == 1, draft, landscape, strength)
+                    ThemeKeyboardPreview(previewTheme, page == 1, draft, landscape, strength, appearance)
                 }
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .then(if (pinPreview) Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()) else Modifier)
+                        .padding(horizontal = 16.dp),
+                ) {
                     if (theme.id == CRYSTAL_GLASS_ID) {
+                        GlassAccentPicker(appearance.accent) { appearance = appearance.copy(accent = it) }
+                        Spacer(Modifier.height(8.dp))
+                        GlassOptions(appearance) { appearance = it }
                         GlassControl(strength) { strength = it }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
                     }
                     Text(tr(R.string.keycaps_title), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
@@ -222,7 +241,7 @@ fun ThemePreviewSheet(
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) { Text(tr(R.string.s_quxiao), fontSize = 16.sp) }
                 Button(
-                    onClick = hapticAction { onApply(draft, strength) },
+                    onClick = hapticAction { onApply(draft, strength, appearance) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) { Text(tr(R.string.s_yingyong), fontSize = 16.sp) }
             }
@@ -231,10 +250,27 @@ fun ThemePreviewSheet(
 }
 
 @Composable
+internal fun GlassSettingHeader(label: String, controls: @Composable RowScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 290.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        if (stacked) {
+            Column {
+                Text(label, style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = controls)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                controls()
+            }
+        }
+    }
+}
+
+@Composable
 private fun GlassControl(strength: Int, onStrength: (Int) -> Unit) {
     val label = tr(R.string.glass_strength)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+    GlassSettingHeader(label) {
         Text(
             if (strength == 0) tr(R.string.glass_local) else "$strength%",
             color = MaterialTheme.colorScheme.primary,
@@ -243,7 +279,7 @@ private fun GlassControl(strength: Int, onStrength: (Int) -> Unit) {
         TextButton(
             onClick = hapticAction { onStrength(SettingsPreferences.DEFAULT_GLASS_STRENGTH) },
             enabled = strength != SettingsPreferences.DEFAULT_GLASS_STRENGTH,
-        ) { Text(tr(R.string.keycaps_reset)) }
+        ) { Text(tr(R.string.glass_reset_strength)) }
     }
     HapticStepSlider(
         value = strength.toFloat(),
@@ -326,6 +362,7 @@ internal fun ThemeKeyboardPreview(
     draft: KeycapAppearance,
     landscape: Boolean,
     strength: Int = SettingsPreferences.DEFAULT_GLASS_STRENGTH,
+    appearance: GlassAppearance = GlassAppearance(),
 ) {
     val context = LocalContext.current
     val version by KeysConfigHelper.configVersion.collectAsState()
@@ -345,12 +382,12 @@ internal fun ThemeKeyboardPreview(
             else -> tr(R.string.s_kongge)
         }
     }
-    val glass = KeyboardGlass.resolve(theme.id, KeysConfigHelper.getKeyboardGlass(), strength)
+    val glass = KeyboardGlass.resolve(theme.id, KeysConfigHelper.getKeyboardGlass(), strength, appearance)
     val keyAlpha = glass.key.alphaFor(isDark) / 100f
     val boardAlpha = 1f
     val palette = resolveKeyboardPalette(theme.id, isDark, keyAlpha, boardAlpha)
     val keyStyles = KeyStyleColors(
-        accent = KeyboardThemes.getAccentColor(theme.id, isDark),
+        accent = if (isDark) theme.accentDark else theme.accentLight,
         special = palette.specialKeyBackgroundColor,
         key = palette.keyBackgroundColor,
         keyboard = palette.keyboardBackgroundColor,
@@ -360,9 +397,9 @@ internal fun ThemeKeyboardPreview(
         Modifier.fillMaxSize()
             .clearAndSetSemantics { contentDescription = description }
             .clip(RoundedCornerShape(16.dp))
-            .keyboardSurface(theme.id, isDark, boardAlpha, glass.background.cornerRadius, strength),
+            .keyboardSurface(theme.id, isDark, boardAlpha, glass.background.cornerRadius, strength, appearance),
     ) {
-        ProvideKeycaps(theme.id, isDark, draft, theme.id == CRYSTAL_GLASS_ID || keyAlpha < 1f) {
+        ProvideKeycaps(theme.id, isDark, draft, theme.id == CRYSTAL_GLASS_ID || keyAlpha < 1f, appearance.accent) {
             CompositionLocalProvider(LocalKeyStyleColors provides keyStyles, LocalGlassKeyAlpha provides keyAlpha) {
                 QwertyKeyDefaults(landscape, letterLevel) {
                     val shadow = resolveKeyboardShadowParams()
@@ -403,8 +440,9 @@ internal fun ThemeKeyboardPreview(
                     ) {
                         CandidateBarPreview(
                             KeyboardThemes.getCandidateTextColor(theme.id, isDark),
-                            KeyboardThemes.getCandidateSelectedTextColor(theme.id, isDark),
-                            KeyboardThemes.getCandidateSelectedBgColor(theme.id, isDark),
+                            if (isDark) theme.candidateSelectedTextColorDark else theme.candidateSelectedTextColorLight,
+                            (if (isDark) theme.candidateSelectedBgColorDark else theme.candidateSelectedBgColorLight)
+                                .takeUnless { it == Color.Unspecified } ?: keyStyles.accent.copy(alpha = 0.2f),
                             textSize,
                         )
                         QwertyRows(layout, rows, env)

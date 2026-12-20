@@ -18,4 +18,10 @@
     <string name="glass_local">柔霧底色</string>
     <string name="glass_hint">預覽使用柔霧底色。鍵盤會在系統允許時模糊背後畫面。</string>
     <string name="glass_hint_off">目前使用柔霧底色，不透出背後畫面。</string>
+    <string name="glass_accent">強調色</string>
+    <string name="glass_mix">調色</string>
+    <string name="glass_collapse">收起</string>
+    <string name="glass_red">紅</string>
+    <string name="glass_green">綠</string>
+    <string name="glass_blue">藍</string>
 </resources>

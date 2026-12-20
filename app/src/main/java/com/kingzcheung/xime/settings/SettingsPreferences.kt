@@ -1,6 +1,7 @@
 package com.kingzcheung.xime.settings
 
 import android.content.Context
+import com.kingzcheung.xime.ui.theme.GlassAppearance
 import android.content.SharedPreferences
 import com.kingzcheung.xime.clipboard.ClipboardImageStore
 import com.kingzcheung.xime.plugin.core.runtime.PluginManager
@@ -50,6 +51,7 @@ object SettingsPreferences {
     private const val KEY_VIBRATION_ENABLED = "vibration_enabled"
     private const val KEY_VIBRATION_INTENSITY = "vibration_intensity"
     private const val KEY_KEYBOARD_THEME = "keyboard_theme"
+    const val KEY_GLASS_APPEARANCE = "keyboard_glass_appearance"
     const val KEY_GLASS_STRENGTH = "keyboard_glass_strength"
     const val DEFAULT_GLASS_STRENGTH = 65
     const val KEY_KEYCAP_STYLE = "keycap_style"
@@ -467,14 +469,35 @@ object SettingsPreferences {
     }
 
     fun getGlassStrength(context: Context): Int =
-        getPrefs(context).getInt(KEY_GLASS_STRENGTH, DEFAULT_GLASS_STRENGTH).coerceIn(0, 100)
+        try {
+            getPrefs(context).getInt(KEY_GLASS_STRENGTH, DEFAULT_GLASS_STRENGTH).coerceIn(0, 100)
+        } catch (_: ClassCastException) {
+            DEFAULT_GLASS_STRENGTH
+        }
 
-    fun setKeyboardAppearance(context: Context, themeId: String, keycaps: KeycapAppearance, glassStrength: Int) {
+    fun getGlassAppearance(context: Context): GlassAppearance = getGlassAppearance(getPrefs(context))
+
+    internal fun getGlassAppearance(prefs: SharedPreferences): GlassAppearance =
+        try {
+            GlassAppearance.decode(prefs.getString(KEY_GLASS_APPEARANCE, null))
+        } catch (_: ClassCastException) {
+            GlassAppearance()
+        }
+
+    fun setKeyboardAppearance(
+        context: Context, themeId: String, keycaps: KeycapAppearance,
+        glassStrength: Int, glass: GlassAppearance,
+    ) {
         getPrefs(context).edit()
             .putString(KEY_KEYBOARD_THEME, themeId)
             .putString(KEY_KEYCAP_STYLE, keycaps.style.id)
             .putInt(KEY_KEYCAP_RADIUS, keycaps.radius)
             .putInt(KEY_GLASS_STRENGTH, glassStrength.coerceIn(0, 100))
+            .apply {
+                if (themeId == com.kingzcheung.xime.ui.theme.CRYSTAL_GLASS_ID) {
+                    putString(KEY_GLASS_APPEARANCE, glass.encode())
+                }
+            }
             .apply()
     }
 
