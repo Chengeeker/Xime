@@ -59,8 +59,11 @@ internal object BitwardenEntryCodec {
         } finally { if (key !== userKey) key.clear() }
     }
 
-    fun inventory(syncJson: String, userKey: BitwardenCrypto.Key, includeHidden: Boolean = false): List<BitwardenVaultEntry> {
-        val ciphers = JSONObject(syncJson).getJSONArray("ciphers")
+    fun inventory(syncJson: String, userKey: BitwardenCrypto.Key, includeHidden: Boolean = false) =
+        inventory(JSONObject(syncJson), userKey, includeHidden)
+
+    fun inventory(sync: JSONObject, userKey: BitwardenCrypto.Key, includeHidden: Boolean): List<BitwardenVaultEntry> {
+        val ciphers = sync.getJSONArray("ciphers")
         return (0 until ciphers.length()).mapNotNull { index ->
             val cipher = ciphers.optJSONObject(index) ?: return@mapNotNull null
             val deleted = cipher.optBoolean("deleted") || !cipher.isNull("deletedDate")
@@ -94,7 +97,7 @@ internal object BitwardenEntryCodec {
         }
         val cipher = original?.let { JSONObject(it.toString()) } ?: JSONObject()
             .put("type", entry.type).put("organizationId", JSONObject.NULL)
-            .put("folderId", JSONObject.NULL).put("reprompt", 0)
+            .put("folderId", entry.folderId.ifBlank { JSONObject.NULL }).put("reprompt", 0)
         val key = itemKey(cipher, userKey)
         try {
             fun encrypted(value: String) = if (value.isEmpty()) JSONObject.NULL else BitwardenCrypto.encryptString(value, key)

@@ -9,12 +9,18 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.View
+import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.twotone.Ballot
@@ -35,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,14 +49,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kingzcheung.xime.keyboard.ToolbarButton
 import com.kingzcheung.xime.password.BitwardenOperation
+import com.kingzcheung.xime.password.BitwardenVaultActivity
 import com.kingzcheung.xime.password.BitwardenVaultRepository
 import com.kingzcheung.xime.settings.SettingsPreferences
 import com.kingzcheung.xime.viewmodel.SchemaSettingsViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,11 +159,19 @@ fun InputSettingsContent(
 @Composable
 fun PasswordSettingsContent(onBack: () -> Unit) {
     val context = LocalContext.current
-    androidx.compose.runtime.DisposableEffect(context) {
-        val window = (context as? android.app.Activity)?.window
-        val alreadySecure = window?.attributes?.flags?.and(android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
-        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { if (!alreadySecure) window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+    val window = LocalActivity.current?.window
+    DisposableEffect(window) {
+        if (window == null) return@DisposableEffect onDispose {}
+        val secure = WindowManager.LayoutParams.FLAG_SECURE
+        val wasSecure = window.attributes.flags and secure != 0
+        val decor = window.decorView
+        val previousAutofill = decor.importantForAutofill
+        window.addFlags(secure)
+        decor.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        onDispose {
+            decor.importantForAutofill = previousAutofill
+            if (!wasSecure) window.clearFlags(secure)
+        }
     }
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
@@ -166,36 +187,68 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var disconnectConfirmation by remember { mutableStateOf(false) }
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-        scope.launch {
-            BitwardenVaultRepository.resumeSession(appContext)
-            status = BitwardenVaultRepository.status(appContext)
-        }
+
+    fun clearCredentials() {
+        password = ""
+        twoFactorCode = ""
+        needsTwoFactor = false
     }
 
-    fun runOperation(operation: suspend () -> BitwardenOperation) {
+    fun refreshAccount() {
+        val latest = BitwardenVaultRepository.status(appContext)
+        if (status != latest) message = ""
+        if (status.email != latest.email || status.serverUrl != latest.serverUrl ||
+            status.configured != latest.configured || status.unlocked != latest.unlocked
+        ) {
+            clearCredentials()
+            email = latest.email
+            server = latest.serverUrl
+            disconnectConfirmation = false
+        }
+        status = latest
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        buttonVisible = ToolbarButton.PASSWORDS.id in SettingsPreferences.getToolbarButtons(context)
+        refreshAccount()
+        if (status.configured && !status.unlocked) scope.launch {
+            BitwardenVaultRepository.resumeSession(appContext)
+            refreshAccount()
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        // 切到验证器取码时保留当前验证步骤，离开组合后口令随页面销毁。
+        if (!needsTwoFactor) password = ""
+        twoFactorCode = ""
+    }
+
+    fun runOperation(success: String, operation: suspend () -> BitwardenOperation) {
         if (busy) return
         busy = true
         message = ""
         scope.launch {
-            val result = runCatching { operation() }
-                .getOrElse { BitwardenOperation.Failure("Bitwarden 操作失败，请检查网络并重试") }
-            when (result) {
-                is BitwardenOperation.Success -> {
-                    status = BitwardenVaultRepository.status(appContext)
-                    message = "已同步 ${result.itemCount} 个登录条目"
-                    needsTwoFactor = false
-                    twoFactorCode = ""
-                    password = ""
+            try {
+                val result = operation()
+                refreshAccount()
+                when (result) {
+                    is BitwardenOperation.Success -> {
+                        clearCredentials()
+                        if (status.unlocked) message = "$success · 保险库 ${status.itemCount} 条，登录 ${status.loginCount} 条"
+                    }
+                    BitwardenOperation.TwoFactorRequired -> {
+                        needsTwoFactor = true
+                        message = "请输入验证器中的二步验证码"
+                    }
+                    is BitwardenOperation.Failure -> message = result.message
                 }
-                BitwardenOperation.TwoFactorRequired -> {
-                    needsTwoFactor = true
-                    message = "请输入验证器中的二步验证码"
-                }
-                is BitwardenOperation.Failure -> message = result.message
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                refreshAccount()
+                message = "Bitwarden 操作失败，请检查网络并重试"
+            } finally {
+                busy = false
             }
-            status = BitwardenVaultRepository.status(appContext)
-            busy = false
         }
     }
 
@@ -227,7 +280,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
         },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
@@ -262,11 +315,12 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                 modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
                                 label = { Text("Bitwarden 主密码") },
                                 singleLine = true,
-                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                                 enabled = !busy,
                             )
                             Button(
-                                onClick = hapticAction(Button@ { runOperation { BitwardenVaultRepository.unlock(appContext, password) } }),
+                                onClick = hapticAction(Button@ { runOperation("已解锁") { BitwardenVaultRepository.unlock(appContext, password) } }),
                                 enabled = password.isNotEmpty() && !busy,
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                             ) { Text("解锁保险库") }
@@ -275,22 +329,23 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                 icon = Icons.TwoTone.VpnKey,
                                 title = "打开保险库",
                                 subtitle = "搜索、新增、编辑登录、笔记、银行卡和身份",
-                                onClick = { context.startActivity(Intent(context, com.kingzcheung.xime.password.BitwardenVaultActivity::class.java)) },
+                                onClick = { context.startActivity(Intent(context, BitwardenVaultActivity::class.java)) },
                                 showArrow = true,
                             )
                             SettingsItem(
                                 icon = Icons.TwoTone.VpnKey,
                                 title = "立即同步",
                                 subtitle = "从 Bitwarden 账户获取最新的加密保险库",
-                                onClick = { runOperation { BitwardenVaultRepository.sync(appContext) } },
+                                onClick = { runOperation("同步完成") { BitwardenVaultRepository.sync(appContext) } },
                             )
                             SettingsItem(
                                 icon = Icons.TwoTone.VpnKey,
                                 title = "锁定保险库",
                                 subtitle = "清除已解密凭据和记住的解锁状态；下次需要主密码",
                                 onClick = {
-                                    BitwardenVaultRepository.lock(context)
-                                    status = BitwardenVaultRepository.status(appContext)
+                                    BitwardenVaultRepository.lock(appContext)
+                                    clearCredentials()
+                                    refreshAccount()
                                 },
                             )
                         }
@@ -303,13 +358,11 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                     } else {
                         OutlinedTextField(
                             value = email,
-                            onValueChange = { email = it },
+                            onValueChange = { if (email != it && needsTwoFactor) clearCredentials(); email = it },
                             modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
                             label = { Text("Bitwarden 邮箱") },
                             singleLine = true,
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Email,
-                            ),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false),
                             enabled = !busy,
                         )
                         OutlinedTextField(
@@ -318,17 +371,16 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                             modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)).hapticTapFeedback(),
                             label = { Text("Bitwarden 主密码") },
                             singleLine = true,
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
-                            ),
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                             enabled = !busy,
                         )
                         OutlinedTextField(
                             value = server,
-                            onValueChange = { server = it },
+                            onValueChange = { if (server != it && needsTwoFactor) clearCredentials(); server = it },
                             modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
                             label = { Text("服务器地址") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                             supportingText = { Text("默认 https://vault.bitwarden.com；自托管服务请输入服务器根地址") },
                             singleLine = true,
                             enabled = !busy,
@@ -340,16 +392,18 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                 modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
                                 label = { Text("验证器验证码") },
                                 singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
                                 enabled = !busy,
                             )
                         }
                         Button(
                             onClick = hapticAction(Button@ {
-                                runOperation {
+                                runOperation("已连接") {
                                     BitwardenVaultRepository.connect(appContext, email, password, server, twoFactorCode)
                                 }
                             }),
-                            enabled = email.isNotBlank() && password.isNotEmpty() && !busy,
+                            enabled = email.isNotBlank() && password.isNotEmpty() && (!needsTwoFactor || twoFactorCode.isNotBlank()) && !busy,
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
                         ) {
                             if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp), strokeWidth = 2.dp)
@@ -395,9 +449,8 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = hapticAction(TextButton@ {
                     BitwardenVaultRepository.disconnect(appContext)
-                    status = BitwardenVaultRepository.status(appContext)
-                    email = ""
-                    password = ""
+                    clearCredentials()
+                    refreshAccount()
                     message = "已断开 Bitwarden 账户"
                     disconnectConfirmation = false
                 })) { Text("断开") }

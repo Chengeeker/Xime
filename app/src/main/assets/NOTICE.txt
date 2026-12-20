@@ -42,6 +42,7 @@ Used to decompress Fcitx5/libime binary pinyin dictionaries (*.dict).
 
 ================================================================================
 Glass presets and optical effects adapted from Lucent Player 9f29d73c
+Vault components, navigation and motion adapted from LucentUI 37679e20 and Review 7863e4b1
 ================================================================================
 
 MIT License

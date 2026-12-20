@@ -171,7 +171,7 @@ private class KeyboardShader {
     }
 }
 
-private const val CUSTOM_LENS_SHADER = """
+internal const val CUSTOM_LENS_SHADER = """
     uniform shader content;
     uniform float4 surface;
     uniform float4 corners;

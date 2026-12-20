@@ -8,6 +8,8 @@ import android.util.Base64
 import com.kingzcheung.xime.password.BitwardenCrypto.Key
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -65,7 +67,11 @@ internal object BitwardenHostMatcher {
 sealed interface BitwardenOperation {
     data class Success(val itemCount: Int) : BitwardenOperation
     data object TwoFactorRequired : BitwardenOperation
-    data class Failure(val message: String) : BitwardenOperation
+    data class Failure(
+        val message: String,
+        val applied: Boolean = false,
+        val uncertain: Boolean = false,
+    ) : BitwardenOperation
 }
 
 object BitwardenVaultRepository {
@@ -89,6 +95,8 @@ object BitwardenVaultRepository {
     @Volatile private var sessionSync: String? = null
     @Volatile private var sessionGeneration = 0L
     private val operationMutex = Mutex()
+    private val sessionChanges = MutableStateFlow(0L)
+    internal val sessionId = sessionChanges.asStateFlow()
 
     private suspend fun <T> vaultOperation(block: suspend () -> T): T = withContext(Dispatchers.IO) {
         operationMutex.withLock { block() }
@@ -248,6 +256,7 @@ object BitwardenVaultRepository {
         sessionKey = null
         sessionItems = emptyList()
         sessionSync = null
+        sessionChanges.value++
     }
 
     @Synchronized
@@ -326,30 +335,27 @@ object BitwardenVaultRepository {
             .putInt("autofill_count", autofillCount).apply()
     }
 
-    internal suspend fun vaultEntries(): List<BitwardenVaultEntry> = vaultOperation {
+    // Decrypt both lists from the same account and revision. A lock invalidates the whole result.
+    internal suspend fun vaultContents(): VaultContents? = vaultOperation {
         val snapshot = synchronized(this) {
-            val original = sessionKey ?: return@vaultOperation emptyList()
-            Triple(original, Key(original.encryption.copyOf(), original.mac.copyOf()), sessionSync ?: return@vaultOperation emptyList())
+            val key = sessionKey ?: return@vaultOperation null
+            val raw = sessionSync ?: return@vaultOperation null
+            Triple(sessionId.value, Key(key.encryption.copyOf(), key.mac.copyOf()), raw)
         }
         try {
-            val entries = BitwardenEntryCodec.inventory(snapshot.third, snapshot.second, includeHidden = true)
-            if (sessionKey === snapshot.first) entries else emptyList()
+            val sync = JSONObject(snapshot.third)
+            val entries = BitwardenEntryCodec.inventory(sync, snapshot.second, includeHidden = true)
+            val folders = sync.optJSONArray("folders")
+            val names = buildMap {
+                for (index in 0 until (folders?.length() ?: 0)) {
+                    val folder = folders?.optJSONObject(index) ?: continue
+                    val id = folder.stringOrEmpty("id").takeIf(String::isNotBlank) ?: continue
+                    put(id, runCatching { BitwardenCrypto.decryptString(folder.stringOrEmpty("name"), snapshot.second) }
+                        .getOrDefault("无法解密的文件夹"))
+                }
+            }
+            if (sessionId.value == snapshot.first) VaultContents(snapshot.first, entries, names) else null
         } finally { snapshot.second.clear() }
-    }
-
-    internal suspend fun vaultFolders(): Map<String, String> = vaultOperation {
-        val snapshot = synchronized(this) {
-            val key = sessionKey ?: return@vaultOperation emptyMap()
-            Pair(Key(key.encryption.copyOf(), key.mac.copyOf()), sessionSync ?: return@vaultOperation emptyMap())
-        }
-        try {
-            val folders = JSONObject(snapshot.second).optJSONArray("folders") ?: return@vaultOperation emptyMap()
-            (0 until folders.length()).mapNotNull { index ->
-                val folder = folders.optJSONObject(index) ?: return@mapNotNull null
-                val id = folder.stringOrEmpty("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
-                id to runCatching { BitwardenCrypto.decryptString(folder.stringOrEmpty("name"), snapshot.first) }.getOrDefault("无法解密的文件夹")
-            }.toMap()
-        } finally { snapshot.first.clear() }
     }
 
     internal suspend fun saveEntry(context: Context, entry: BitwardenVaultEntry): BitwardenOperation =
@@ -362,6 +368,7 @@ object BitwardenVaultRepository {
         val originalKey = sessionKey ?: return@vaultOperation BitwardenOperation.Failure("请先解锁保险库")
         val key = synchronized(this) { Key(originalKey.encryption.copyOf(), originalKey.mac.copyOf()) }
         var applied = false
+        var sent = false
         try {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val endpoints = endpoints(prefs.getString("server", "").orEmpty())
@@ -385,6 +392,7 @@ object BitwardenVaultRepository {
             } else BitwardenEntryCodec.encode(entry, original, key).put("encryptedFor", profile.getString("id")).toString()
             check(sessionKey === originalKey) { "Vault was locked" }
             val path = if (entry.id.isEmpty()) "/ciphers" else "/ciphers/${entry.id}${if (trash) "/delete" else ""}"
+            sent = true
             authorizedJson(endpoints.api + path, token, if (entry.id.isEmpty()) "POST" else "PUT", body)
             applied = true
             val syncJson = requestSync(endpoints, token)
@@ -403,11 +411,14 @@ object BitwardenVaultRepository {
                 409 -> "云端条目已发生变化，请同步后重新编辑。"
                 403 -> "当前账户无权修改此条目。"
                 else -> "Bitwarden 保存失败（HTTP ${error.statusCode}），编辑内容已保留。"
-            })
-        } catch (_: IOException) {
-            BitwardenOperation.Failure(if (applied) "云端已保存，但本机刷新失败，请同步后检查。" else "连接中断，保存结果可能尚未确认。请先同步检查，避免重复新增。")
-        } catch (_: Exception) {
-            BitwardenOperation.Failure(if (applied) "云端已保存，请重新同步检查本机状态。" else "无法保存此条目：保险库已锁定、数据格式不受支持或字段过长。编辑内容已保留。")
+            }, applied = applied, uncertain = !applied && sent && error.statusCode >= 500)
+        } catch (error: Exception) {
+            when {
+                applied -> BitwardenOperation.Failure("云端已保存，但本机刷新失败。请先同步检查。", applied = true)
+                sent -> BitwardenOperation.Failure("保存结果未确认。请返回列表同步检查，避免重复新增。", uncertain = true)
+                error is IOException -> BitwardenOperation.Failure("连接失败，尚未提交更改。请检查网络。")
+                else -> BitwardenOperation.Failure("未能保存条目，请检查数据格式和长度。编辑内容已保留。")
+            }
         } finally { key.clear() }
     }
 
@@ -712,10 +723,12 @@ object BitwardenVaultRepository {
 
     private fun replaceSession(key: Key, items: List<BitwardenLoginItem>, syncJson: String) {
         synchronized(this) {
-            if (sessionKey !== key) sessionKey?.clear()
+            val changed = sessionKey !== key
+            if (changed) sessionKey?.clear()
             sessionKey = key
             sessionItems = items
             sessionSync = syncJson
+            if (changed) sessionChanges.value++
         }
     }
 

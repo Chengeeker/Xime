@@ -7,6 +7,7 @@ import com.kingzcheung.xime.ui.theme.hapticAction
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
@@ -14,7 +15,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -43,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.credentials.provider.BeginGetPasswordOption
 import androidx.credentials.provider.PendingIntentHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kingzcheung.xime.settings.SettingsPreferences
 import com.kingzcheung.xime.ui.theme.XimeTheme
 import kotlinx.coroutines.launch
@@ -52,6 +57,7 @@ class BitwardenUnlockActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val darkMode = SettingsPreferences.getDarkMode(this)
         setContent {
@@ -99,16 +105,17 @@ private fun BitwardenUnlockScreen(onUnlocked: () -> Unit, onCancel: () -> Unit) 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var password by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     val account = remember { BitwardenVaultRepository.status(context).email }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { password = "" }
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        if (BitwardenVaultRepository.resumeSession(context)) onUnlocked()
+        if (BitwardenVaultRepository.resumeSession(context)) onUnlocked() else busy = false
     }
 
     Scaffold(containerColor = MaterialTheme.colorScheme.surface) { insets ->
         Box(
-            modifier = Modifier.fillMaxSize().padding(insets).padding(20.dp),
+            modifier = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding().padding(20.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -124,17 +131,21 @@ private fun BitwardenUnlockScreen(onUnlocked: () -> Unit, onCancel: () -> Unit) 
                     label = { Text("Bitwarden 主密码") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                     enabled = !busy,
                 )
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Button(
-                    onClick = hapticAction(Button@ {
+                    onClick = hapticAction(unlock@ {
+                        if (busy || password.isEmpty()) return@unlock
                         busy = true
                         error = ""
                         scope.launch {
                             when (val result = BitwardenVaultRepository.unlock(context, password)) {
-                                is BitwardenOperation.Success -> onUnlocked()
+                                is BitwardenOperation.Success -> {
+                                    password = ""
+                                    onUnlocked()
+                                }
                                 is BitwardenOperation.Failure -> { error = result.message; busy = false }
                                 BitwardenOperation.TwoFactorRequired -> { error = "请在 Xime 密码设置中完成账户验证"; busy = false }
                             }
@@ -146,7 +157,7 @@ private fun BitwardenUnlockScreen(onUnlocked: () -> Unit, onCancel: () -> Unit) 
                     if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp), strokeWidth = 2.dp)
                     Text("解锁并继续")
                 }
-                androidx.compose.material3.TextButton(onClick = hapticAction(onCancel), enabled = !busy) { Text("取消") }
+                androidx.compose.material3.TextButton(onClick = hapticAction { password = ""; onCancel() }, enabled = !busy) { Text("取消") }
             }
         }
     }

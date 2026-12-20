@@ -85,7 +85,12 @@ fun SettingsScreen(
             )
         }
         composable(SettingsRoutes.Passwords) {
-            PasswordSettingsContent(onBack = { navController.popBackStack() })
+            PasswordSettingsContent(onBack = {
+                if (navController.previousBackStackEntry != null) navController.popBackStack()
+                else navController.navigate(SettingsRoutes.Main) {
+                    popUpTo(SettingsRoutes.Passwords) { inclusive = true }
+                }
+            })
         }
         composable(SettingsRoutes.Schema) {
             SchemaSettingsContent(

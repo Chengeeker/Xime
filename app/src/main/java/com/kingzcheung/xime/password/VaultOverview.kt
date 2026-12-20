@@ -1,21 +1,40 @@
+// Grouped rows and search adapted from LucentUI and Review, Copyright 2026 Chengeeker, MIT.
 package com.kingzcheung.xime.password
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.kingzcheung.xime.ui.settings.settingsCardColor
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
-internal fun vaultTypeIcon(type: Int): ImageVector = when (type) {
+private fun vaultTypeIcon(type: Int): ImageVector = when (type) {
     1 -> Icons.Outlined.Language
     2 -> Icons.Outlined.Description
     3 -> Icons.Outlined.CreditCard
@@ -26,105 +45,243 @@ internal fun vaultTypeIcon(type: Int): ImageVector = when (type) {
     else -> Icons.Outlined.Article
 }
 
-internal fun LazyListScope.vaultOverview(
-    entries: List<BitwardenVaultEntry>, folders: Map<String, String>, enabled: Boolean,
-    onSelect: (VaultBrowseFilter) -> Unit,
-) {
-    val active = entries.filter { !it.archived && !it.deleted }
-    item("totp-title") { VaultSectionTitle("TOTP (1)") }
-    item("totp") { VaultGroup { VaultOverviewRow("验证码", Icons.Outlined.Schedule, active.count { it.values["totp"].orEmpty().isNotBlank() }, enabled) { onSelect(VaultBrowseFilter("验证码", VaultBrowseFilter.Kind.Totp)) } } }
-    val typeNames = linkedMapOf(1 to "登录", 3 to "支付卡", 4 to "身份", 2 to "安全笔记", 5 to "SSH 密钥", 6 to "银行账户", 7 to "驾照", 8 to "护照")
-    active.map { it.type }.distinct().filter { it !in typeNames }.sorted().forEach { typeNames[it] = "其他类型 ($it)" }
-    item("types-title") { VaultSectionTitle("类型 (${typeNames.size})") }
-    item("types") {
-        VaultGroup {
-            typeNames.entries.forEachIndexed { index, (type, title) ->
-                VaultOverviewRow(title, vaultTypeIcon(type), active.count { it.type == type }, enabled) { onSelect(VaultBrowseFilter(title, VaultBrowseFilter.Kind.Type, type)) }
-                if (index < typeNames.size - 1) HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            }
-        }
+@Composable
+internal fun VaultCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.settingsCardColor()) {
+        Column(content = content)
     }
-    val displayedFolders = linkedMapOf("" to "无文件夹").apply {
-        putAll(folders)
-        active.map { it.folderId }.distinct().filter { it.isNotBlank() && it !in this }.forEach { put(it, "未知文件夹") }
+}
+
+internal fun String.vaultInitial(): String = trimStart().let {
+    if (it.isEmpty()) "" else it.substring(0, it.offsetByCodePoints(0, 1)).uppercase().takeIf { s -> s.length <= 2 }.orEmpty()
+}
+
+@Composable
+internal fun VaultAvatar(entry: BitwardenVaultEntry, size: Dp = 40.dp) {
+    val scheme = MaterialTheme.colorScheme
+    val pair = when ((entry.title.hashCode().ushr(1)) % 3) {
+        0 -> scheme.primaryContainer to scheme.onPrimaryContainer
+        1 -> scheme.secondaryContainer to scheme.onSecondaryContainer
+        else -> scheme.tertiaryContainer to scheme.onTertiaryContainer
     }
-    item("folders-title") { VaultSectionTitle("文件夹 (${displayedFolders.size})") }
-    item("folders") {
-        VaultGroup {
-            displayedFolders.entries.forEachIndexed { index, (id, title) ->
-                VaultOverviewRow(title, Icons.Outlined.Folder, active.count { it.folderId == id }, enabled) { onSelect(VaultBrowseFilter(title, VaultBrowseFilter.Kind.Folder, folderId = id)) }
-                if (index < displayedFolders.size - 1) HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            }
-        }
-    }
-    item("hidden-title") { VaultSectionTitle("隐藏的项目 (2)") }
-    item("hidden") {
-        VaultGroup {
-            VaultOverviewRow("归档", Icons.Outlined.Inventory2, entries.count { it.archived && !it.deleted }, enabled) { onSelect(VaultBrowseFilter("归档", VaultBrowseFilter.Kind.Archived)) }
-            HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            VaultOverviewRow("回收站", Icons.Outlined.DeleteOutline, entries.count { it.deleted }, enabled) { onSelect(VaultBrowseFilter("回收站", VaultBrowseFilter.Kind.Trash)) }
-        }
-    }
-    item("all") {
-        VaultGroup {
-            VaultOverviewRow("全部条目", Icons.Outlined.FolderOpen, active.size, enabled) { onSelect(VaultBrowseFilter("全部条目")) }
-            HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            VaultOverviewRow("收藏", Icons.Outlined.StarOutline, active.count { it.favorite }, enabled) { onSelect(VaultBrowseFilter("收藏", VaultBrowseFilter.Kind.Favorites)) }
-        }
+    Box(Modifier.size(size).background(pair.first, CircleShape).clearAndSetSemantics {}, Alignment.Center) {
+        val initial = entry.title.vaultInitial()
+        if (entry.type == 1 && initial.isNotBlank()) {
+            Text(initial, color = pair.second, maxLines = 1, fontWeight = FontWeight.Bold,
+                fontSize = if (size > 40.dp) 22.sp else 16.sp)
+        } else Icon(vaultTypeIcon(entry.type), null, tint = pair.second)
     }
 }
 
 @Composable
-internal fun VaultEntryDetails(entry: BitwardenVaultEntry, showSecrets: Boolean, onToggleSecrets: () -> Unit) {
-    val sensitive = setOf("password", "totp", "number", "code", "ssn", "passportNumber", "licenseNumber")
-    LazyColumn(
-        Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 32.dp),
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(BitwardenEntryCodec.typeNames[entry.type] ?: "其他类型", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = onToggleSecrets) { Text(if (showSecrets) "隐藏敏感信息" else "显示敏感信息") }
-            }
-        }
-        item {
-            VaultGroup {
-                BitwardenEntryCodec.fields[entry.type].orEmpty().forEach { (field, label) ->
-                    val value = entry.values[field].orEmpty()
-                    if (value.isNotBlank()) VaultDetailValue(label, if (!showSecrets && field in sensitive) "••••••••" else value)
+internal fun VaultSearch(text: String, onText: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
+    val style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, lineHeight = 18.125.sp, color = colors.onSurface)
+    VaultTextInput {
+        BasicTextField(
+            value = text,
+            onValueChange = onText,
+            modifier = modifier.fillMaxWidth().heightIn(min = 40.dp)
+                .background(colors.surfaceContainerHighest.copy(alpha = .5f), RoundedCornerShape(20.dp))
+                .semantics { contentDescription = hint },
+            textStyle = style, singleLine = true, cursorBrush = SolidColor(colors.primary),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = false, imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        ) { input ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(38.dp, 40.dp), Alignment.Center) {
+                    Icon(Icons.Outlined.Search, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
                 }
-                if (entry.uris.isNotEmpty()) VaultDetailValue("网址", entry.uris.joinToString("\n"))
-                if (entry.notes.isNotBlank()) VaultDetailValue("备注", if (showSecrets) entry.notes else "••••••••")
-                if (entry.favorite) VaultDetailValue("收藏", "已收藏")
+                Box(Modifier.weight(1f)) {
+                    if (text.isEmpty()) Text(hint, fontSize = 14.sp, color = colors.onSurfaceVariant.copy(alpha = .6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    input()
+                }
+                if (text.isNotEmpty()) {
+                    IconButton({ focus.clearFocus(); onText("") }, Modifier.width(36.dp).height(40.dp)) { Icon(Icons.Outlined.Close, "清空搜索", Modifier.size(18.dp)) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun VaultDetailValue(label: String, value: String) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+private fun VaultShortcut(
+    filter: VaultBrowseFilter, count: Int, enabled: Boolean, modifier: Modifier, onSelect: (VaultBrowseFilter) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val all = filter == allEntries
+    val tint = if (all) colors.onPrimaryContainer else colors.onTertiaryContainer
+    Surface(modifier, shape = RoundedCornerShape(24.dp),
+        color = if (all) colors.primaryContainer else colors.tertiaryContainer, contentColor = tint) {
+        Column(Modifier.clickable(enabled = enabled, role = Role.Button) { onSelect(filter) }.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (all) Icons.Outlined.GridView else Icons.Outlined.StarOutline, null)
+                Spacer(Modifier.weight(1f))
+                Text(count.toString(), fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            Text(filter.title, fontSize = 15.sp, lineHeight = 20.25.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
 @Composable
-private fun VaultSectionTitle(title: String) {
-    Text(title, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun VaultHeading(title: String) {
+    Text(title, Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+}
+
+private fun itemShape(index: Int, total: Int) = RoundedCornerShape(
+    topStart = if (index == 0) 24.dp else 0.dp, topEnd = if (index == 0) 24.dp else 0.dp,
+    bottomStart = if (index == total - 1) 24.dp else 0.dp, bottomEnd = if (index == total - 1) 24.dp else 0.dp,
+)
+
+private fun LazyListScope.categoryRows(
+    title: String, filters: List<VaultBrowseFilter>, catalog: VaultCatalog, enabled: Boolean, onSelect: (VaultBrowseFilter) -> Unit,
+) {
+    item { VaultHeading(title) }
+    itemsIndexed(filters) { index, filter ->
+        val colors = MaterialTheme.colorScheme
+        val icon = when (filter.kind) {
+            VaultBrowseFilter.Kind.Archived -> Icons.Outlined.Inventory2
+            VaultBrowseFilter.Kind.Trash -> Icons.Outlined.DeleteOutline
+            VaultBrowseFilter.Kind.Folder -> Icons.Outlined.Folder
+            else -> vaultTypeIcon(filter.type)
+        }
+        Row(
+            Modifier.fillMaxWidth().clip(itemShape(index, filters.size)).background(colors.settingsCardColor())
+                .clickable(enabled = enabled, role = Role.Button) { onSelect(filter) }
+                .padding(horizontal = 16.dp).heightIn(min = 56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, tint = colors.primary)
+            Text(filter.title, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).weight(1f),
+                fontSize = 15.sp, lineHeight = 20.25.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(catalog.count(filter).toString(), fontSize = 14.sp, color = colors.onSurfaceVariant)
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.padding(start = 8.dp).size(20.dp), tint = colors.outline)
+        }
+    }
+}
+
+internal fun LazyListScope.vaultOverview(
+    catalog: VaultCatalog, enabled: Boolean, onSelect: (VaultBrowseFilter) -> Unit,
+) {
+    item {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            VaultShortcut(allEntries, catalog.count(allEntries), enabled, Modifier.weight(1f), onSelect)
+            VaultShortcut(favorites, catalog.count(favorites), enabled, Modifier.weight(1f), onSelect)
+        }
+    }
+    categoryRows("类型", catalog.types, catalog, enabled, onSelect)
+    categoryRows("文件夹", catalog.folders, catalog, enabled, onSelect)
+    categoryRows("隐藏的项目", listOf(archive, trash), catalog, enabled, onSelect)
 }
 
 @Composable
-private fun VaultGroup(content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) { Column(Modifier.fillMaxWidth(), content = content) }
+private fun CodeLine(secret: String, seconds: Long) {
+    val period = remember(secret) { VaultTotp.code(secret, seconds)?.period ?: 30 }
+    val code = remember(secret, seconds / period) { VaultTotp.code(secret, seconds) }
+    if (code == null) {
+        Text("不支持的验证码格式", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        return
+    }
+    val remaining = period - (seconds % period).toInt()
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val group = (code.value.length + 1) / 2
+        Text(code.value.chunked(group).joinToString(" "), Modifier.weight(1f).semantics { password() },
+            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 20.sp,
+            lineHeight = 26.sp, fontFamily = FontFamily.Monospace)
+        Box(contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(progress = { remaining.toFloat() / code.period }, modifier = Modifier.size(32.dp),
+                strokeWidth = 2.dp, trackColor = MaterialTheme.colorScheme.surfaceContainerHighest)
+            Text(remaining.toString(), fontSize = 11.sp, maxLines = 1)
+        }
+    }
 }
 
 @Composable
-private fun VaultOverviewRow(title: String, icon: ImageVector, count: Int, enabled: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).heightIn(min = 72.dp).padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, contentDescription = null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(title, Modifier.padding(start = 20.dp).weight(1f), style = MaterialTheme.typography.titleMedium)
-        Text(count.toString(), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun VaultResults(
+    catalog: VaultCatalog,
+    filter: VaultBrowseFilter,
+    query: String,
+    order: VaultOrder,
+    onOrder: (VaultOrder) -> Unit,
+    listState: LazyListState,
+    padding: PaddingValues,
+    showCodes: Boolean,
+    selected: String?,
+    enabled: Boolean,
+    onOpen: (BitwardenVaultEntry) -> Unit,
+) {
+    val rows = remember(catalog, filter, query, order) { catalog.results(filter, query, order) }
+    val isCodeList = filter == codes
+    val clock = produceState(0L, showCodes, rows.isNotEmpty()) {
+        if (isCodeList && showCodes && rows.isNotEmpty()) {
+            while (isActive) {
+                value = System.currentTimeMillis() / 1000
+                delay(1000 - System.currentTimeMillis() % 1000)
+            }
+        } else value = 0L
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = padding) {
+        item {
+            Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${rows.size} 个条目", Modifier.weight(1f), color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.titleSmall)
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    TextButton(onClick = { open = true }) {
+                        Icon(Icons.Outlined.Sort, null, Modifier.size(18.dp))
+                        Text(order.title, Modifier.padding(start = 6.dp))
+                    }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        VaultOrder.entries.forEach {
+                            DropdownMenuItem(text = { Text(it.title) }, onClick = { open = false; onOrder(it) })
+                        }
+                    }
+                }
+            }
+        }
+        if (rows.isEmpty()) item {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(if (isCodeList) Icons.Outlined.Schedule else Icons.Outlined.SearchOff, null,
+                    Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+                Text(when {
+                    query.isNotBlank() -> "没有匹配的条目"
+                    isCodeList -> "暂无可用的验证码"
+                    else -> "此分类没有条目"
+                }, Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+                if (isCodeList && query.isBlank()) Text("为登录条目添加验证器密钥后，验证码会显示在这里。", Modifier.padding(top = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        itemsIndexed(rows) { index, entry ->
+            val colors = MaterialTheme.colorScheme
+            val available = entry.unavailableReason.isBlank()
+            val highlighted = selected == entry.id
+            Row(
+                Modifier.fillMaxWidth().clip(itemShape(index, rows.size))
+                    .background(if (highlighted) colors.secondaryContainer else colors.settingsCardColor())
+                    .clickable(enabled = enabled && available, role = Role.Button) { onOpen(entry) }
+                    .padding(horizontal = 16.dp).heightIn(min = 72.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                VaultAvatar(entry)
+                Column(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(entry.title.ifBlank { "未命名条目" }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontSize = 15.sp, lineHeight = 20.25.sp, fontWeight = FontWeight.SemiBold)
+                        if (entry.favorite) Icon(Icons.Outlined.Star, "已收藏", Modifier.size(18.dp), tint = colors.primary)
+                    }
+                    val subtitle = entry.unavailableReason.ifEmpty {
+                        entry.values["username"].orEmpty().ifBlank { BitwardenEntryCodec.typeNames[entry.type] ?: "其他类型" }
+                    }
+                    Text(subtitle, fontSize = 12.5.sp, lineHeight = 17.5.sp, maxLines = if (available) 1 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+                    if (isCodeList && showCodes && available && clock.value > 0L) CodeLine(entry.values["totp"].orEmpty(), clock.value)
+                }
+            }
+        }
     }
 }
