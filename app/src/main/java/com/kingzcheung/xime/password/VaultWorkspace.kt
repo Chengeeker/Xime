@@ -178,6 +178,7 @@ internal fun LockedVault(
     configured: Boolean, busy: Boolean, padding: PaddingValues,
     onUnlock: (String) -> Unit, onSettings: () -> Unit,
     credentialRequest: Boolean = false, account: String = "", error: String = "",
+    onBiometric: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var password by remember { mutableStateOf("") }
@@ -209,6 +210,15 @@ internal fun LockedVault(
             VaultCard {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (configured) {
+                        if (onBiometric != null) {
+                            Button(onClick = {
+                                password = ""
+                                focus.clearFocus()
+                                if (!busy && owner.lifecycle.currentState == Lifecycle.State.RESUMED) onBiometric()
+                            }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                                Text("使用生物识别解锁")
+                            }
+                        }
                         if (account.isNotBlank()) Text(account, style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant)
                         VaultTextInput {
@@ -275,6 +285,7 @@ internal fun VaultWorkspace(
     onSave: (BitwardenVaultEntry) -> Unit,
     onTrash: (BitwardenVaultEntry) -> Unit,
     onRecycle: (BitwardenVaultEntry, Boolean) -> Unit,
+    onBiometric: (() -> Unit)? = null,
 ) = key(state.generation) {
     var editSession by remember { mutableIntStateOf(0) }
     val editor = editSession
@@ -583,7 +594,8 @@ internal fun VaultWorkspace(
                                         }
                                         !active || catalog == null -> if (page == tab && (!state.busy || state.status.configured)) {
                                             key(unlockAttempt) {
-                                                LockedVault(state.status.configured, state.busy, padding, onUnlock, onSettings)
+                                                LockedVault(state.status.configured, state.busy, padding, onUnlock, onSettings,
+                                                    onBiometric = onBiometric.takeIf { state.status.biometric })
                                             }
                                         }
                                         page == 0 && filter == null && state.query.isBlank() -> {

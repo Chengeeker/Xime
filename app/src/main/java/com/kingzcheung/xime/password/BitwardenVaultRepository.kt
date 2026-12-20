@@ -1,6 +1,13 @@
 package com.kingzcheung.xime.password
 
+import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import java.security.MessageDigest
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -56,6 +63,7 @@ data class BitwardenVaultStatus(
     val lastSyncAt: Long = 0,
     val configured: Boolean = false,
     val unlocked: Boolean = false,
+    val biometric: Boolean = false,
 )
 
 internal object BitwardenHostMatcher {
@@ -205,7 +213,7 @@ private class StaleVaultItem : Exception()
 
 
 object BitwardenVaultRepository {
-    private const val PREFS = "xime_bitwarden_vault"
+    internal const val PREFS = "xime_bitwarden_vault"
     private const val SYNC_FILE = "bitwarden-sync.enc"
     private const val CIPHER_ALIAS = "xime_bitwarden_vault_data"
     private const val MAX_SYNC_BYTES = 32 * 1024 * 1024
@@ -248,6 +256,7 @@ object BitwardenVaultRepository {
             lastSyncAt = prefs.getLong("last_sync", 0),
             configured = prefs.contains("email") && prefs.contains("key_cipher"),
             unlocked = sessionKey != null,
+            biometric = prefs.getBoolean(VaultBiometrics.ENABLED, false),
         )
     }
 
@@ -359,25 +368,12 @@ object BitwardenVaultRepository {
     suspend fun unlock(context: Context, password: String): BitwardenOperation = vaultOperation {
         val generation = sessionGeneration
         if (password.isEmpty()) return@vaultOperation BitwardenOperation.Failure("请输入 Bitwarden 主密码")
-        var masterBytes: ByteArray? = null
-        var masterKey: Key? = null
         var vaultKey: Key? = null
         try {
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val email = prefs.getString("email", null) ?: return@vaultOperation BitwardenOperation.Failure("尚未连接 Bitwarden 账户")
-            masterBytes = BitwardenCrypto.deriveMasterKey(
-                password,
-                email,
-                prefs.getInt("kdf", KDF_PBKDF2),
-                prefs.getInt("iterations", 600_000),
-                prefs.getInt("memory", 64),
-                prefs.getInt("parallelism", 4),
-                prefs.getString("kdf_salt", null),
-            )
-            masterKey = BitwardenCrypto.stretch(masterBytes)
-            vaultKey = BitwardenCrypto.decryptUserKey(prefs.getString("key_cipher", "") ?: "", masterKey)
+            vaultKey = masterUnlock(context, password)
             val syncJson = readSync(context)
             val items = decodeItems(syncJson, vaultKey)
+            currentCoroutineContext().ensureActive()
             synchronized(this) {
                 check(generation == sessionGeneration) { "Vault was locked" }
                 rememberSession(context, vaultKey)
@@ -386,11 +382,11 @@ object BitwardenVaultRepository {
             }
             vaultKey = null
             BitwardenOperation.Success(countVaultItems(syncJson))
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             BitwardenOperation.Failure("主密码不正确，或本地保险库无法解密")
         } finally {
-            masterBytes?.fill(0)
-            masterKey?.clear()
             vaultKey?.clear()
         }
     }
@@ -444,6 +440,7 @@ object BitwardenVaultRepository {
     @Synchronized
     fun disconnect(context: Context) {
         lock(context)
+        VaultBiometrics.forgetKey()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         AtomicFile(File(context.filesDir, SYNC_FILE)).delete()
     }
@@ -472,6 +469,7 @@ object BitwardenVaultRepository {
         if (sessionKey != null) return@vaultOperation true
         val generation = sessionGeneration
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(VaultBiometrics.ENABLED, false)) return@vaultOperation false
         val encoded = decryptPref(prefs.getString("remembered_key", null)) ?: return@vaultOperation false
         var key: Key? = null
         var raw: ByteArray? = null
@@ -495,11 +493,151 @@ object BitwardenVaultRepository {
     }
 
     private fun rememberSession(context: Context, key: Key) {
+        if (VaultBiometrics.enabled(context)) return
         val raw = key.encryption + key.mac
         try {
             val encrypted = encryptPref(java.util.Base64.getEncoder().encodeToString(raw))
             check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("remembered_key", encrypted).commit())
         } finally { raw.fill(0) }
+    }
+
+    private fun masterUnlock(context: Context, password: String): Key {
+        require(password.isNotEmpty())
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val bytes = BitwardenCrypto.deriveMasterKey(
+            password, requireNotNull(prefs.getString("email", null)),
+            prefs.getInt("kdf", KDF_PBKDF2), prefs.getInt("iterations", 600_000),
+            prefs.getInt("memory", 64), prefs.getInt("parallelism", 4), prefs.getString("kdf_salt", null),
+        )
+        try {
+            val master = BitwardenCrypto.stretch(bytes)
+            try {
+                return BitwardenCrypto.decryptUserKey(requireNotNull(prefs.getString("key_cipher", null)), master)
+            } finally { master.clear() }
+        } finally { bytes.fill(0) }
+    }
+
+    private fun sameKey(key: Key, expected: Key) =
+        MessageDigest.isEqual(key.encryption, expected.encryption) and MessageDigest.isEqual(key.mac, expected.mac)
+
+    internal suspend fun verifyMaster(context: Context, password: String, expectedSession: Long): Boolean =
+        vaultOperation {
+            if (sessionId.value != expectedSession || sessionKey == null) return@vaultOperation false
+            val proof = runCatching { masterUnlock(context, password) }.getOrNull() ?: return@vaultOperation false
+            try {
+                synchronized(this) {
+                    val current = sessionKey
+                    sessionId.value == expectedSession && current != null && sameKey(current, proof)
+                }
+            } finally { proof.clear() }
+        }
+
+    private var visibleVaults = 0
+    private var pendingLock: Runnable? = null
+    private val lockHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF && VaultBiometrics.enabled(context)) lock(context)
+        }
+    }
+
+    // A short grace period keeps the vault open during the settings → vault activity transition.
+    internal fun visibility(context: Context, visible: Boolean) {
+        val app = context.applicationContext
+        pendingLock?.let(lockHandler::removeCallbacks)
+        if (visible) {
+            if (visibleVaults++ == 0 && pendingLock == null) {
+                app.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            }
+            pendingLock = null
+        } else if (--visibleVaults == 0) {
+            val task = Runnable {
+                pendingLock = null
+                app.unregisterReceiver(screenOff)
+                if (VaultBiometrics.enabled(app)) lock(app)
+            }
+            pendingLock = task
+            lockHandler.postDelayed(task, 1000)
+        }
+    }
+
+    internal suspend fun setBiometric(
+        activity: Activity, enable: Boolean, password: String, expectedSession: Long,
+    ): BitwardenOperation {
+        if (!verifyMaster(activity, password, expectedSession)) {
+            return BitwardenOperation.Failure("主密码不正确或密码库已锁定")
+        }
+        return vaultOperation {
+            val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val original = sessionKey
+            if (sessionId.value != expectedSession || original == null ||
+                prefs.getBoolean(VaultBiometrics.ENABLED, false) == enable
+            ) return@vaultOperation BitwardenOperation.Failure("密码库状态已变化，请重试")
+            val raw = original.encryption + original.mac
+            try {
+                val sealed = if (enable) VaultBiometrics.enroll(activity, prefs, raw) else null
+                currentCoroutineContext().ensureActive()
+                synchronized(this) {
+                    check(sessionKey === original && sessionId.value == expectedSession)
+                    check(prefs.edit()
+                        .remove("remembered_key")
+                        .putBoolean(VaultBiometrics.ENABLED, enable)
+                        .putString(VaultBiometrics.WRAPPED, sealed)
+                        .commit())
+                    if (!enable) VaultBiometrics.forgetKey()
+                }
+                BitwardenOperation.Success(status(activity).itemCount)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: VaultBiometrics.Cancelled) {
+                BitwardenOperation.Failure("生物识别未通过，未更改设置")
+            } catch (_: Exception) {
+                BitwardenOperation.Failure("无法更改生物识别设置。请先设置屏幕锁并录入支持强认证的指纹或面容。")
+            } finally { raw.fill(0) }
+        }
+    }
+
+    internal suspend fun unlockBiometric(
+        activity: Activity, expectedSession: Long, reason: String = "解锁 Xime 密码库",
+    ): BitwardenOperation = withContext(Dispatchers.IO) {
+        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val existing = sessionKey
+        if (expectedSession != sessionId.value || !VaultBiometrics.enabled(activity)) {
+            return@withContext BitwardenOperation.Failure("密码库状态已变化，请重试")
+        }
+        val wrapped = prefs.getString(VaultBiometrics.WRAPPED, null)
+        try {
+            val raw = VaultBiometrics.open(activity, prefs, reason)
+            try {
+                vaultOperation {
+                    check(raw.size == 64)
+                    val key = Key(raw.copyOfRange(0, 32), raw.copyOfRange(32, 64))
+                    var accepted = false
+                    try {
+                        val sync = if (existing == null) readSync(activity) else null
+                        val items = sync?.let { decodeItems(it, key) }
+                        currentCoroutineContext().ensureActive()
+                        synchronized(this) {
+                            check(expectedSession == sessionId.value && sessionKey === existing)
+                            check(VaultBiometrics.enabled(activity) && wrapped == prefs.getString(VaultBiometrics.WRAPPED, null))
+                            if (existing != null) {
+                                check(sameKey(key, existing))
+                            } else {
+                                replaceSession(key, requireNotNull(items), requireNotNull(sync))
+                                accepted = true
+                            }
+                        }
+                        BitwardenOperation.Success(status(activity).itemCount)
+                    } finally { if (!accepted) key.clear() }
+                }
+            } finally { raw.fill(0) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: VaultBiometrics.Cancelled) {
+            BitwardenOperation.Failure("生物识别未通过，可重试或输入主密码")
+        } catch (_: Exception) {
+            BitwardenOperation.Failure("生物识别已不可用，请使用主密码解锁并重新开启生物识别")
+        }
     }
 
     internal fun countVaultItems(syncJson: String, type: Int? = null): Int {

@@ -87,6 +87,25 @@ class VaultWorkspaceTest {
     private fun icon(label: String) = compose.onNodeWithContentDescription(label)
     private fun tab(label: String) = compose.onNode(hasText(label) and hasClickAction() and isSelectable())
 
+    @Test fun biometricUnlockIsExplicitAndClearsPendingMasterPassword() {
+        val available = mutableStateOf(false)
+        var attempts = 0
+        compose.setContent {
+            XimeTheme(darkTheme = false, themeId = "lavender_purple") {
+                LockedVault(true, false, androidx.compose.foundation.layout.PaddingValues(16.dp),
+                    onUnlock = { fail("Unexpected master password submission") }, onSettings = {},
+                    onBiometric = if (available.value) ({ attempts++ }) else null)
+            }
+        }
+        text("使用生物识别解锁").assertDoesNotExist()
+        compose.runOnIdle { available.value = true }
+        compose.onNode(hasSetTextAction()).performTextInput("draft")
+        assertEquals(0, attempts)
+        text("使用生物识别解锁").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, attempts) }
+        text("解锁").assertIsNotEnabled()
+    }
+
     @Test fun narrowHeaderLeavesContentClearAndKeepsSyncAvailable() {
         font.floatValue = 1.35f
         present(narrow = true)

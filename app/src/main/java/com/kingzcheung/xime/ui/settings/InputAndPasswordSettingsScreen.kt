@@ -180,7 +180,9 @@ fun InputSettingsContent(
 @Composable
 fun PasswordSettingsContent(onBack: () -> Unit) {
     val context = LocalContext.current
-    val window = LocalActivity.current?.window
+    com.kingzcheung.xime.password.ObserveVaultVisibility()
+    val activity = LocalActivity.current
+    val window = activity?.window
     DisposableEffect(window) {
         if (window == null) return@DisposableEffect onDispose {}
         val secure = WindowManager.LayoutParams.FLAG_SECURE
@@ -211,6 +213,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var disconnectConfirmation by remember { mutableStateOf(false) }
+    var biometricChange by remember { mutableStateOf<Boolean?>(null) }
 
     fun clearCredentials() {
         password = ""
@@ -234,6 +237,11 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
         status = latest
     }
 
+    val sessionId by BitwardenVaultRepository.sessionId.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(sessionId) {
+        biometricChange = null
+        refreshAccount()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         buttonVisible = ToolbarButton.PASSWORDS.id in SettingsPreferences.getToolbarButtons(context)
         refreshAccount()
@@ -244,6 +252,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         // 切到验证器取码时保留当前验证步骤，离开组合后口令随页面销毁。
+        biometricChange = null
         if (!needsTwoFactor) password = ""
         twoFactorCode = ""
     }
@@ -371,6 +380,15 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                 if (status.configured && !reauthenticate) {
                                     VaultAccountSummary(status)
                                     if (!status.unlocked) {
+                                        if (status.biometric && activity != null) {
+                                            Button(onClick = hapticAction {
+                                                password = ""
+                                                focus.clearFocus()
+                                                runOperation("已解锁") { BitwardenVaultRepository.unlockBiometric(activity, sessionId) }
+                                            }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                                                Text("使用生物识别解锁")
+                                            }
+                                        }
                                         OutlinedTextField(
                                             value = password,
                                             onValueChange = { password = it },
@@ -394,10 +412,17 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                             subtitle = "从 Bitwarden 账户获取最新的加密保险库",
                                             onClick = { runOperation("同步完成") { BitwardenVaultRepository.sync(appContext) } },
                                         )
+                                        SettingsToggleItem(
+                                            icon = Icons.Outlined.Lock,
+                                            title = "生物识别解锁",
+                                            subtitle = "使用本机强生物识别验证，离开密码库或锁屏时自动锁定",
+                                            checked = status.biometric,
+                                            onCheckedChange = { if (!busy && activity != null) biometricChange = it },
+                                        )
                                         SettingsItem(
                                             icon = Icons.Outlined.Lock,
                                             title = "锁定密码库",
-                                            subtitle = "清除已解密凭据和记住的解锁状态；下次需要主密码",
+                                            subtitle = if (status.biometric) "下次使用生物识别或主密码解锁" else "清除已解密凭据和记住的解锁状态，下次需要主密码",
                                             onClick = lock@ {
                                                 if (busy) return@lock
                                                 BitwardenVaultRepository.lock(appContext)
@@ -561,6 +586,40 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (biometricChange != null && status.unlocked && activity != null) {
+        val enable = biometricChange == true
+        val session = BitwardenVaultRepository.sessionId.value
+        var proof by remember(session, enable) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { biometricChange = null },
+            title = { Text(if (enable) "开启生物识别解锁" else "关闭生物识别解锁") },
+            text = {
+                VaultTextInput {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(if (enable) "请先验证主密码。开启后，退出密码库或锁屏会自动锁定，仍可使用主密码解锁。"
+                            else "关闭后将移除本机的生物识别密钥，下次用主密码解锁后会记住解锁状态。")
+                        OutlinedTextField(
+                            value = proof, onValueChange = { proof = it }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            label = { Text("主密码") }, visualTransformation = PasswordVisualTransformation(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy && proof.isNotEmpty(), onClick = hapticAction {
+                    val secret = proof
+                    proof = ""
+                    biometricChange = null
+                    runOperation(if (enable) "已启用生物识别" else "已关闭生物识别") {
+                        BitwardenVaultRepository.setBiometric(activity, enable, secret, session)
+                    }
+                }) { Text("继续") }
+            },
+            dismissButton = { TextButton(onClick = hapticAction { biometricChange = null }) { Text("取消") } },
+        )
     }
 
     if (disconnectConfirmation) {

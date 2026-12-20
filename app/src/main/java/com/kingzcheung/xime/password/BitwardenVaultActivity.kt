@@ -82,7 +82,7 @@ internal class VaultEditorState : ViewModel() {
         tab = 0
         directTab = 0
         message = ""
-        status = BitwardenVaultStatus(configured = status.configured)
+        status = BitwardenVaultStatus(configured = status.configured, biometric = status.biometric)
         busy = false
     }
 
@@ -135,7 +135,7 @@ internal class VaultEditorState : ViewModel() {
                 }
                 if (!repository.hasSession()) {
                     if (contents != null) clear()
-                    status = BitwardenVaultStatus(configured = repository.status(context).configured)
+                    status = repository.status(context)
                 } else if (result !is BitwardenOperation.Failure || contents == null) {
                     val updated = repository.vaultContents()
                     if (ticket != generation) return@launch
@@ -182,6 +182,7 @@ internal fun ComponentActivity.setVaultContent(content: @Composable () -> Unit) 
             else -> false
         }
         XimeTheme(darkTheme = dark, themeId = SettingsPreferences.getKeyboardTheme(this)) {
+            ObserveVaultVisibility()
             content()
         }
     }
@@ -215,6 +216,7 @@ class BitwardenVaultActivity : ComponentActivity() {
                         }
                         finish()
                     },
+                    onBiometric = { state.operate(app) { repo.unlockBiometric(this, session) } },
                     onUnlock = { pass -> state.operate(app) { repo.unlock(app, pass) } },
                     onSync = { state.operate(app, "已同步密码库") { repo.sync(app) } },
                     onLock = { state.lock(app) },
