@@ -42,10 +42,107 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
 
     fun installed(): List<InstalledDictionaryPack> = packs(read(stateFile))
     fun pending(): List<InstalledDictionaryPack>? = pendingFile.takeIf(File::exists)?.let { packs(read(it)) }
-    fun history(): List<String> = read(stateFile).optJSONArray("history")?.let { array ->
-        (0 until array.length()).map(array::getString)
+    fun history(): List<String> = history(read(stateFile))
+    private fun history(state: JSONObject): List<String> = state.optJSONArray("history")?.let { array ->
+        (0 until minOf(array.length(), 100)).map(array::getString)
     }.orEmpty()
-    fun canRollback(): Boolean = File(previous, "state.json").exists()
+    private val restoreMarker = File(previous, "superseded-by-restore")
+    fun canRollback(): Boolean = File(previous, "state.json").isFile && !restoreMarker.exists()
+
+    private fun validateBackupFiles(pack: InstalledDictionaryPack) {
+        source(pack)
+        if (pack.noticeHash.isEmpty()) return // 旧版本没有单独保存许可文件。
+        require(pack.noticeHash.matches(Regex("[a-f0-9]{64}"))) { "词库许可标识无效" }
+        val path = "notices/${pack.noticeHash}.json"
+        val file = File(root, path)
+        require(file.canonicalFile == File(root.canonicalFile, path) && file.isFile &&
+            SchemaManager.fileSha256(file) == pack.noticeHash) { "词库许可缺失或损坏" }
+    }
+
+    // 只修改临时目录。保留未出现在备份中的本机包，返回它们可能仍需使用的目录地址。
+    internal fun prepareBackupRestore(stagedRoot: File): Set<String> {
+        check(!transaction.exists()) { "词库部署事务尚未恢复，请重启 Xime 后重试" }
+        check(!pendingFile.exists()) { "智能词库有待部署变更，请先在词库中心完成部署，再恢复备份" }
+        val staged = DictionaryPackStore(stagedRoot, File(stagedRoot.parentFile, "rime"))
+        fun entries(state: JSONObject): Map<String, JSONObject> {
+            require(!state.has("packs") || state.optJSONArray("packs") != null) { "词库列表无效" }
+            val list = state.optJSONArray("packs") ?: return emptyMap()
+            return packs(state).mapIndexed { index, pack -> pack.id to list.getJSONObject(index) }.toMap()
+        }
+        val state = read(staged.stateFile)
+        val localState = read(stateFile)
+        val local = entries(localState)
+        val incoming = entries(state)
+        val extras = local - incoming.keys
+        // 同名词库原位更新，避免改变现有 packs 的优先顺序。
+        val merged = local + incoming
+        require(merged.size <= 32) { "合并后专题词库超过 32 个，已停止恢复" }
+        val current = local.mapValues { InstalledDictionaryPack.from(it.value) }
+        val restored = merged.mapValues { InstalledDictionaryPack.from(it.value) }
+        val overlays = File(stagedRoot.parentFile, "scheme-overlay").listFiles().orEmpty()
+        // 旧备份或跨版本导出可能夹带清单以外的文件，不得改变同名的本机词典。
+        val managed = restored.values.mapTo(hashSetOf()) { it.dictName + ".dict.yaml" }
+        for (dir in listOf(staged.rime) + overlays) {
+            for (file in dir.listFiles().orEmpty()) {
+                if (!file.name.startsWith("xime_pack_") || !file.name.endsWith(".dict.yaml") || file.name in managed) continue
+                val live = target(file.name)
+                if (live.exists()) {
+                    require(file.isFile && live.isFile && SchemaManager.fileSha256(file)?.let {
+                        it == SchemaManager.fileSha256(live)
+                    } == true) { "备份中的非托管同名词典与本机内容不同" }
+                }
+            }
+        }
+        for ((id, pack) in restored) {
+            if (staged.stateFile.isFile) {
+                (if (id in incoming) staged else this).validateBackupFiles(pack)
+            }
+            val path = "${pack.dictName}.dict.yaml"
+            val replacement = staged.target(path)
+            val live = target(path)
+            if (replacement.exists()) staged.checkOwnership(replacement, pack)
+            for (overlay in overlays) {
+                val file = File(overlay, path)
+                if (file.exists()) staged.checkOwnership(file, pack)
+            }
+            if (live.exists() && (staged.stateFile.isFile || replacement.exists())) {
+                checkOwnership(live, if (replacement.exists()) current[id] ?: pack else pack)
+            }
+        }
+        // 导出可能包含其他版本的文件，不能借同名散列覆盖本机回退材料。
+        for (kind in listOf("sources", "notices")) {
+            File(stagedRoot, kind).listFiles().orEmpty().forEach { file ->
+                if (File(root, "$kind/${file.name}").exists()) {
+                    require(SchemaManager.fileSha256(file) == file.name.substringBefore('.')) { "备份词库文件校验失败" }
+                }
+            }
+        }
+        if (!staged.stateFile.isFile) return emptySet()
+        if (extras.isNotEmpty()) {
+            val events = (history(localState) + history(state)).distinct()
+                .sortedByDescending { it.substringBefore(' ').toLongOrNull() ?: 0L }.take(100)
+            state.put("history", JSONArray(events))
+            state.put("lastSuccess", maxOf(localState.optLong("lastSuccess", 0), state.optLong("lastSuccess", 0)))
+            if (restored != current) addHistory(state, "从备份恢复 ${incoming.size} 个词库，保留本机 ${extras.size} 个词库")
+        }
+        if (merged.keys.toList() != incoming.keys.toList()) {
+            staged.stateFile.writeText(state.put("packs", JSONArray(merged.values.toList())).toString())
+        }
+        if (canRollback() && restored != current) {
+            val old = read(File(previous, "state.json"))
+            val previousExtras = entries(old).filterKeys { it in extras }
+            val back = merged + previousExtras
+            check(staged.previous.mkdirs()) { "无法暂存词库回退状态" }
+            if (back.mapValues { InstalledDictionaryPack.from(it.value) } == restored) {
+                staged.restoreMarker.writeText("1")
+            } else {
+                // 回退仅切换保留包的旧版本，刚恢复的包保持原样。
+                previousExtras.values.forEach { validateBackupFiles(InstalledDictionaryPack.from(it)) }
+                File(staged.previous, "state.json").writeText(old.put("packs", JSONArray(back.values.toList())).toString())
+            }
+        }
+        return extras.keys.mapNotNull { current.getValue(it).sourceUrl.takeIf(String::isNotBlank) }.toSet()
+    }
     fun lastSuccess(): Long = read(stateFile).optLong("lastSuccess", 0)
 
     private fun unchanged(old: InstalledDictionaryPack?, preview: DictionaryPackPreview, hash: String, noticeHash: String): Boolean =

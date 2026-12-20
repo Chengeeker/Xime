@@ -40,7 +40,7 @@ object DictionaryCloudUpdates {
     private const val WORK = "xime-dictionary-updates"
     private val mutex = Mutex()
     private fun prefs(context: Context) = context.getSharedPreferences("xime_dictionary_updates", Context.MODE_PRIVATE)
-    private fun subscriptions(context: Context): List<String> = JSONArray(prefs(context).getString("subscriptions", "[\"https://xime-dictionaries.pages.dev/manifest.json\"]")).let { array ->
+    internal fun subscriptions(context: Context): List<String> = JSONArray(prefs(context).getString("subscriptions", "[\"https://xime-dictionaries.pages.dev/manifest.json\"]")).let { array ->
         (0 until array.length()).map(array::getString)
     }
     private val client by lazy {

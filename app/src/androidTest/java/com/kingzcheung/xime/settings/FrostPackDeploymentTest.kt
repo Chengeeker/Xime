@@ -45,6 +45,15 @@ class FrostPackDeploymentTest {
             SystemClock.sleep(200)
         }
         assertTrue(RimeEngine.isInitialized() && !engine.isEngineBusy())
+        if (phase == "restoreReal") {
+            check(marker.isFile)
+            while ((!RimeConfigHelper.startupCheckDone || engine.isEngineBusy()) && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(100)
+            }
+            check(RimeConfigHelper.startupCheckDone && !engine.isEngineBusy())
+            runBlocking { restoreReal() }
+            return
+        }
         if (phase == "release") {
             check(marker.isFile)
             while ((!RimeConfigHelper.startupCheckDone || engine.isEngineBusy()) && SystemClock.elapsedRealtime() < deadline) {
@@ -135,6 +144,146 @@ class FrostPackDeploymentTest {
             if (phase == "online") {
                 assertEquals(0, DictionaryCloudUpdates.check(context, installUpdates = true))
                 assertEquals(installed, DictionaryPackManager.snapshot(context))
+            }
+        }
+    }
+
+    // 仅一次性 seed 模拟器。相同 ID、相同读音、各一条，旧二进制表无法靠计数区分。
+    private suspend fun restoreReal() {
+        check(marker.isFile && RimeConfigHelper.startupCheckDone)
+        check(engine.ensureSession() && engine.getInput().isEmpty())
+        val before = DictionaryPackManager.snapshot(context)
+        check(before.pending == null && before.installed.size == 2)
+        check(before.installed.any { it.id == "genshin" && it.enabled && it.entryCount == 6016 })
+        check(before.installed.any { it.id == "hotwords" && it.enabled && it.entryCount == 4 })
+        val enabled = SchemaManager.getEnabledSchemas(context).toList()
+        check(enabled.containsAll(ids))
+        fun systemIme() = android.provider.Settings.Secure.getString(context.contentResolver,
+            android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)
+        val ime = systemIme()
+        val original = engine.getCurrentSchema()
+        check(original.isNotBlank())
+        val options = listOf("ascii_mode", "traditionalization", "emoji", "chinese_english")
+        val originalOptions = options.associateWith(engine::getOption)
+        val a = "霜鹤珐露珊珏"
+        val b = "双鹤珐露珊珏"
+        fun preview(word: String) = DictionaryPackFormat.parse(
+            "$word\tshuang he fa lu shan jue\t100000\n".toByteArray(), "xime_restore_real_lab.tsv")
+        val first = preview(a)
+        val second = preview(b)
+        val id = first.id
+        check(first.canInstall && second.canInstall && id == second.id && first.version != second.version)
+        val live = File(rime, "${first.dictName}.dict.yaml")
+        val table = File(rime, "build/${first.dictName}.table.bin")
+        check(!live.exists() && !table.exists() && !File(rime, "build/${first.dictName}.reverse.bin").exists())
+        val basePacks = ids.associateWith(engine::getSchemaPacks)
+        check(basePacks.values.none { first.dictName in it })
+
+        suspend fun apply() {
+            withTimeout(300_000) {
+                while (DictionaryPackManager.snapshot(context).pending != null) {
+                    DictionaryPackManager.applyPending(context)
+                    if (DictionaryPackManager.snapshot(context).pending != null) delay(250)
+                }
+            }
+        }
+
+        suspend fun verifyStep(step: String, expected: String?, version: String?): InstalledDictionaryPack? {
+            val state = DictionaryPackManager.snapshot(context, true)
+            assertNull(state.pending)
+            assertTrue("原有安装项或其顺序改变", state.installed.filterNot { it.id == id } == before.installed)
+            assertEquals(enabled, SchemaManager.getEnabledSchemas(context))
+            assertTrue("系统输入法改变", systemIme() == ime)
+            val installed = state.installed.singleOrNull { it.id == id }
+            assertEquals(step, version, installed?.version)
+            if (installed != null) {
+                assertTrue(installed.enabled && installed.entryCount == 1)
+                assertEquals(installed.hash, SchemaManager.fileSha256(live))
+                assertTrue("$step 表条数异常", ImportedDictManager.tableEntryCount(table) == 1)
+                Log.i("FrostPackLab", "restoreReal $step source=${installed.hash.take(12)} table=${SchemaManager.fileSha256(table)?.take(12)}")
+            }
+            check(engine.ensureSession() && engine.getInput().isEmpty())
+            for ((index, schema) in ids.withIndex()) {
+                val mounted = engine.getSchemaPacks(schema)
+                assertEquals(step, basePacks.getValue(schema), mounted.filterNot { it == first.dictName })
+                assertEquals(step, if (expected == null) 0 else 1, mounted.count { it == first.dictName })
+                assertTrue(engine.switchSchema(schema))
+                val saved = options.associateWith(engine::getOption)
+                try {
+                    options.forEach { engine.setOption(it, false) }
+                    fun ranks(code: String, words: List<String>): List<Int> {
+                        try {
+                            check(engine.setInput(code))
+                            val candidates = engine.getAllCandidates(500).map { it.text }
+                            return words.map { candidates.indexOf(it) + 1 }
+                        } finally {
+                            engine.clearComposition()
+                        }
+                    }
+                    for (fly in when (index) { 0 -> listOf(false); 1 -> listOf(true); else -> listOf(false, true) }) {
+                        val code = if (fly) "ulhefaluujjt" else "shuanghefalushanjue"
+                        val (rankA, rankB) = ranks(code, listOf(a, b))
+                        val genshin = ranks(if (fly) "funkna" else "funingna", listOf("芙宁娜")).single()
+                        val hot = ranks(if (fly) "vuyu" else "zhuyu", listOf("逐玉")).single()
+                        Log.i("FrostPackLab", "restoreReal $step $schema $code A=$rankA B=$rankB genshin=$genshin hot=$hot")
+                        assertEquals("$step $schema $code A", expected == a, rankA > 0)
+                        assertEquals("$step $schema $code B", expected == b, rankB > 0)
+                        assertTrue("$step $schema 原神或热词丢失", genshin > 0 && hot > 0)
+                    }
+                } finally {
+                    saved.forEach { (key, value) -> engine.setOption(key, value) }
+                }
+            }
+            return installed
+        }
+
+        try {
+            verifyStep("baseline", null, null)
+            DictionaryPackManager.stage(context, first)
+            apply()
+            val pack = checkNotNull(verifyStep("A", a, first.version))
+            val bytes = java.io.ByteArrayOutputStream().also { output ->
+                java.util.zip.ZipOutputStream(output).use { zip ->
+                    fun add(path: String, data: ByteArray) {
+                        zip.putNextEntry(java.util.zip.ZipEntry(path))
+                        zip.write(data)
+                        zip.closeEntry()
+                    }
+                    val prefix = "_xime_backup/dictionary-packs/"
+                    val state = org.json.JSONObject().put("packs", org.json.JSONArray().put(pack.json()))
+                    add(prefix + "installed.json", state.toString().toByteArray())
+                    for (path in listOf("sources/${pack.hash}.dict.yaml", "notices/${pack.noticeHash}.json")) {
+                        add(prefix + path, File(context.filesDir, "dictionary-packs/$path").readBytes())
+                    }
+                    add(live.name, live.readBytes())
+                }
+            }.toByteArray()
+            DictionaryPackManager.stage(context, second)
+            apply()
+            val newer = checkNotNull(verifyStep("B", b, second.version))
+            assertNotEquals(pack.hash, newer.hash)
+            check(engine.getInput().isEmpty() && !engine.isEngineBusy())
+            val outcome = BackupManager.restoreArchiveOutcome(context.filesDir,
+                { _, _ -> error("最小备份不得写入设置") }, bytes).getOrThrow()
+            assertEquals(4, outcome.entryCount)
+            assertEquals(0, outcome.dictSnapshotCount)
+            check(SchemeDeployer.deploy(context, force = false).ok)
+            assertTrue("恢复后元数据改变", pack == verifyStep("restored", a, first.version))
+        } finally {
+            try {
+                val now = DictionaryPackManager.snapshot(context)
+                if ((now.pending ?: now.installed).any { it.id == id }) {
+                    DictionaryPackManager.uninstall(context, id)
+                    apply()
+                }
+                verifyStep("removed", null, null)
+                assertTrue("清理后安装列表已改变", DictionaryPackManager.snapshot(context).installed == before.installed)
+            } finally {
+                check(engine.switchSchema(original))
+                originalOptions.forEach { (key, value) -> engine.setOption(key, value) }
+                assertEquals(original, engine.getCurrentSchema())
+                assertEquals(enabled, SchemaManager.getEnabledSchemas(context))
+                assertTrue("系统输入法改变", systemIme() == ime)
             }
         }
     }
