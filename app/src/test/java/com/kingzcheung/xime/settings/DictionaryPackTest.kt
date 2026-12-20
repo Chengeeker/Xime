@@ -30,7 +30,7 @@ class DictionaryPackTest {
         assertEquals(installed, reopened.installed().single())
         assertNull(reopened.pending())
         reopened.stage(preview("原神\tyuan shen\t850\n"))
-        assertEquals(subscription, reopened.pending()!!.single().sourceUrl)
+        assertEquals("", reopened.pending()!!.single().sourceUrl)
         assertEquals(installed, reopened.installed().single())
 
         fails { reopened.apply({ false }, { _, _ -> true }) }
@@ -363,6 +363,84 @@ class DictionaryPackTest {
         assertEquals(store.installed().map { it.id }, store.pending()!!.map { it.id })
     }
 
+    @Test fun invalidSyllablesBlockPreviewBeforeAnythingIsWritten() = withStore { store, root, _ ->
+        val invalid = store.inspectPreview(preview("原神\txyz qqq\t800\n"))
+        assertFalse(invalid.canInstall)
+        assertTrue(invalid.errors.single().contains("xyz"))
+        assertTrue(invalid.errors.single().contains("原神"))
+        fails { store.stagePreview(invalid) }
+        assertFalse(File(root, "sources").exists())
+        assertNull(store.pending())
+    }
+
+    @Test fun confirmingAnOldPreviewCannotOverwriteNewerChanges() = withStore { store, _, _ ->
+        val pack = preview()
+        val first = store.inspectPreview(pack)
+        val url = "https://dictionaries.example/manifest.json"
+        store.stage(pack, url)
+        fails { store.stagePreview(first) }
+        val replacing = store.inspectPreview(preview("原神\tyuan shen\t800\n"))
+        assertEquals(url, replacing.replaces!!.sourceUrl)
+        store.setEnabled(pack.id, false)
+        fails { store.stagePreview(replacing) }
+        assertFalse(store.pending()!!.single().enabled)
+        val disabled = store.inspectPreview(replacing)
+        store.stagePreview(disabled)
+        assertEquals("", store.pending()!!.single().sourceUrl)
+        assertFalse(store.pending()!!.single().enabled)
+        val pending = store.inspectPreview(pack)
+        store.uninstall(pack.id)
+        fails { store.stagePreview(pending) }
+        assertTrue(store.pending()!!.isEmpty())
+    }
+
+    @Test fun explicitReplacementDetachesOnlyThisPackAndRollbackRestoresSubscription() = withStore { store, _, rime ->
+        val url = "https://dictionaries.example/manifest.json"
+        val original = preview()
+        val table = File(rime, "build/${original.dictName}.table.bin").also { it.parentFile.mkdirs() }
+        fun commit() = assertTrue(store.apply({ table.writeBytes(tableData()); true }, { _, _ -> true }))
+        store.stage(original, url)
+        commit()
+        val before = store.installed().single()
+        store.stagePreview(store.inspectPreview(original))
+        assertNull(store.pending())
+        assertEquals(before, store.installed().single())
+        val local = preview("原神\tyuan shen\t800\n").copy(version = original.version)
+        store.stagePreview(store.inspectPreview(local))
+        commit()
+        assertEquals("", store.installed().single().sourceUrl)
+        assertEquals(local.packageHash, store.installed().single().packageHash)
+        store.rollback()
+        commit()
+        assertEquals(before, store.installed().single())
+    }
+
+    @Test fun unchangedLocalReimportAfterRollbackPreservesTheOtherSnapshot() = withStore { store, _, rime ->
+        val first = preview()
+        val second = preview("原神\tyuan shen\t800\n")
+        val table = File(rime, "build/${first.dictName}.table.bin").also { it.parentFile.mkdirs() }
+        fun commit() = assertTrue(store.apply({ table.writeBytes(tableData()); true }, { _, _ -> true }))
+        store.stage(first)
+        commit()
+        store.stage(second)
+        commit()
+        val saved = store.installed()
+        store.rollback()
+        commit()
+        val history = store.history()
+        for (same in listOf(first, first.copy(packageHash = "0".repeat(64)))) {
+            val duplicate = store.inspectPreview(same)
+            assertTrue(duplicate.unchanged)
+            store.stagePreview(duplicate)
+            assertNull(store.pending())
+            assertEquals(history, store.history())
+        }
+        assertFalse(store.inspectPreview(second).unchanged)
+        store.rollback()
+        commit()
+        assertEquals(saved, store.installed())
+    }
+
     @Test fun downloadCannotUndoUninstallDisableOrRollback() = withStore { store, root, rime ->
         val url = "https://dictionaries.example/manifest.json"
         val old = preview()
@@ -390,6 +468,9 @@ class DictionaryPackTest {
         commit()
         val restored = DictionaryPackStore(root, rime).installed().single()
         assertEquals(expected.copy(skippedVersion = next.version, skippedHash = next.packageHash), restored)
+        store.stagePreview(store.inspectPreview(old))
+        assertNull(store.pending())
+        assertEquals(restored, store.installed().single())
         store.stageDownload(next, url, restored)
         commit()
         assertEquals(latest, store.installed().single())

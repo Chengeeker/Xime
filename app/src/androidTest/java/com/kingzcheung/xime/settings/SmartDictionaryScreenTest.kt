@@ -74,7 +74,8 @@ class SmartDictionaryScreenTest {
             compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
         }
         fun openFiles() {
-            compose.onNode(hasScrollAction()).performScrollToNode(hasText("保存 Excel 模板"))
+            compose.waitUntil(15_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            compose.onNode(hasScrollAction() and !hasAnyAncestor(isDialog())).performScrollToNode(hasText("保存 Excel 模板"))
             compose.waitUntil(20_000) { compose.onAllNodes(hasText("从本地导入") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         }
         try {
@@ -102,8 +103,8 @@ class SmartDictionaryScreenTest {
             openFiles()
             compose.onNodeWithText("从本地导入").performClick()
             waitFor("导入预览")
-            compose.onNodeWithText("安装词库").performClick()
             waitFor("拼音不在本机白霜")
+            compose.onNodeWithText("安装词库").assertIsNotEnabled()
             compose.onNode(hasText("拼音不在本机白霜", substring = true) and hasAnyAncestor(isDialog())).assertIsDisplayed()
             capture("excel-invalid", dialog = true)
             compose.onNodeWithText("取消").performClick()
@@ -127,6 +128,26 @@ class SmartDictionaryScreenTest {
             compose.waitUntil(60_000) {
                 val state = runBlocking { DictionaryPackManager.snapshot(context) }
                 state.pending == null && state.installed.any { it.id == pack.id && it.entryCount == 2 }
+            }
+            openFiles()
+            compose.onNodeWithText("从本地导入").performClick()
+            waitFor("无需重复安装")
+            compose.onNodeWithText("内容相同").assertIsNotEnabled()
+            compose.onNodeWithText("取消").performClick()
+            assertNull(runBlocking { DictionaryPackManager.snapshot(context).pending })
+            // 修改同名表格中的一条权重，确认真正不同的内容才需要替换。
+            val bytes = sample.readBytes()
+            java.util.zip.ZipInputStream(bytes.inputStream()).use { source ->
+                java.util.zip.ZipOutputStream(sample.outputStream()).use { output ->
+                    while (true) {
+                        val name = source.nextEntry?.name ?: break
+                        output.putNextEntry(java.util.zip.ZipEntry(name))
+                        if (name == "xl/worksheets/sheet1.xml") {
+                            output.write(source.readBytes().decodeToString().replace(">99000<", ">99001<").toByteArray())
+                        } else source.copyTo(output)
+                        output.closeEntry()
+                    }
+                }
             }
             openFiles()
             compose.onNodeWithText("从本地导入").performClick()

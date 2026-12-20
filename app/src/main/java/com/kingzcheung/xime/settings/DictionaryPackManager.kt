@@ -37,11 +37,12 @@ data class DictionaryPackSnapshot(
         if (hasPendingChange(entry.id)) return if (needsSchema) CatalogInstallationState.NEEDS_SCHEMA
             else CatalogInstallationState.WAITING_DEPLOYMENT
         val current = installed.find { it.id == entry.id } ?: return CatalogInstallationState.AVAILABLE
+        if (current.sourceUrl.isBlank()) return CatalogInstallationState.LOCAL_COPY
         if (current.sourceUrl == entry.manifestUrl) {
             if (DictionaryCatalog.hashConflict(entry, current)) return CatalogInstallationState.HASH_CONFLICT
             if (current.skippedVersion == entry.version) return CatalogInstallationState.ROLLED_BACK
-        } else if (current.sourceUrl.isNotBlank()) return CatalogInstallationState.OTHER_SOURCE
-        if (current.version != entry.version || current.packageHash != entry.sha256 || current.sourceUrl != entry.manifestUrl) {
+        } else return CatalogInstallationState.OTHER_SOURCE
+        if (current.version != entry.version || current.packageHash != entry.sha256) {
             return CatalogInstallationState.UPDATE_AVAILABLE
         }
         return when {
@@ -55,7 +56,7 @@ data class DictionaryPackSnapshot(
 
 internal enum class CatalogInstallationState {
     AVAILABLE, UPDATE_AVAILABLE, WAITING_DEPLOYMENT, NEEDS_SCHEMA, NEEDS_REPAIR, ENABLED, DISABLED,
-    ROLLED_BACK, HASH_CONFLICT, OTHER_SOURCE,
+    ROLLED_BACK, HASH_CONFLICT, OTHER_SOURCE, LOCAL_COPY,
 }
 
 object DictionaryPackManager {
@@ -108,8 +109,22 @@ object DictionaryPackManager {
         val bytes = context.contentResolver.openInputStream(uri)?.use { DictionaryPackFormat.readBounded(it, limit) }
             ?: error("无法读取所选文件")
         val fileName = if (excel && !name.endsWith(".xlsx", true)) "$name.xlsx" else name
-        DictionaryPackFormat.parseLocal(bytes, fileName, phraseSource = { context.assets.open(DictionaryTable.FROST_BASE) }) {
+        val parsed = DictionaryPackFormat.parseLocal(bytes, fileName, phraseSource = { context.assets.open(DictionaryTable.FROST_BASE) }) {
             DictionaryTable.frostReadings(context.assets.open(DictionaryTable.FROST))
+        }
+        inspectPreview(context, parsed)
+    }
+
+    internal suspend fun inspectPreview(context: Context, preview: DictionaryPackPreview) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            RimeConfigHelper.withDeploymentLock { store(context).inspectPreview(preview) }
+        }
+    }
+
+    internal suspend fun stagePreview(context: Context, preview: DictionaryPackPreview) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            RimeConfigHelper.withDeploymentLock { store(context).stagePreview(preview) }
+            revision.value += 1
         }
     }
 

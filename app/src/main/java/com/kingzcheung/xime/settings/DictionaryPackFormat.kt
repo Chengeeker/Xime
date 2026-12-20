@@ -29,9 +29,13 @@ data class DictionaryPackPreview(
     val packageHash: String = "",
     val skippedRows: Int = 0,
     val generatedReadings: Int = 0,
+    val replaces: InstalledDictionaryPack? = null,
+    val unchanged: Boolean = false,
 ) {
     val dictName: String get() = "xime_pack_$id"
     val canInstall: Boolean get() = entries.isNotEmpty() && errors.isEmpty()
+
+    internal fun notices(): ByteArray = JSONObject(licenseNotices.toSortedMap()).toString().toByteArray()
 
     fun source(): String = buildString {
         append("---\nname: $dictName\nversion: \"$version\"\nsort: by_weight\n")

@@ -48,6 +48,33 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
     fun canRollback(): Boolean = File(previous, "state.json").exists()
     fun lastSuccess(): Long = read(stateFile).optLong("lastSuccess", 0)
 
+    private fun unchanged(old: InstalledDictionaryPack?, preview: DictionaryPackPreview, hash: String, noticeHash: String): Boolean =
+        old != null && old.version == preview.version && old.hash == hash && old.noticeHash == noticeHash &&
+            old.license == preview.license && (old.sourceUrl.isBlank() ||
+            (old.packageHash.isNotEmpty() && old.packageHash == preview.packageHash))
+
+    fun inspectPreview(preview: DictionaryPackPreview): DictionaryPackPreview {
+        val target = (pending() ?: installed()).find { it.id == preview.id }
+        val inspected = preview.copy(replaces = target, unchanged = false)
+        if (!preview.canInstall) return inspected
+        return try {
+            validateSyllables(preview.entries)
+            if (target == null || target.version != preview.version) inspected else inspected.copy(
+                unchanged = unchanged(target, preview, DictionaryPackFormat.sha256(preview.source().toByteArray()),
+                    DictionaryPackFormat.sha256(preview.notices())),
+            )
+        } catch (failure: IllegalArgumentException) {
+            inspected.copy(errors = listOf(failure.message ?: "白霜音节校验失败"))
+        }
+    }
+
+    // 用户确认前不持锁，安装时再核对其看到的版本和启停状态。
+    fun stagePreview(preview: DictionaryPackPreview) {
+        val current = (pending() ?: installed()).find { it.id == preview.id }
+        check(current == preview.replaces) { "预览后词库已更改，本次安装已取消。请重新导入并核对。" }
+        stage(preview)
+    }
+
     // 下载时不持有部署锁。重新进入词库互斥区后，尊重下载期间的卸载、停用或回退。
     fun stageDownload(preview: DictionaryPackPreview, url: String, expected: InstalledDictionaryPack?) {
         val actual = (pending() ?: installed()).find { it.id == preview.id }
@@ -61,12 +88,14 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
         val source = preview.source().toByteArray(Charsets.UTF_8)
         require(rime.usableSpace >= source.size * 3L + 8L * 1024 * 1024) { "可用存储不足，已停止词库暂存" }
         val hash = DictionaryPackFormat.sha256(source)
-        val notices = JSONObject(preview.licenseNotices.toSortedMap()).toString().toByteArray()
+        val notices = preview.notices()
         val noticeHash = DictionaryPackFormat.sha256(notices)
         val list = (pending() ?: installed()).toMutableList()
         val old = list.find { it.id == preview.id }
+        // 手动替换的内容只归本地管理。重复选择原包时保留订阅、回退记录与上一版本。
+        if (sourceUrl.isBlank() && unchanged(old, preview, hash, noticeHash)) return
         val next = InstalledDictionaryPack(preview.id, preview.name, preview.version, old?.enabled ?: true,
-            hash, preview.entries.size, sourceUrl.ifBlank { old?.sourceUrl.orEmpty() }, preview.license, noticeHash, preview.packageHash)
+            hash, preview.entries.size, sourceUrl, preview.license, noticeHash, preview.packageHash)
         if (old == null) list += next else list[list.indexOf(old)] = next
         require(list.size <= 32) { "专题词库最多安装 32 个" }
         atomic(File(root, "sources/$hash.dict.yaml"), source)
@@ -355,7 +384,11 @@ internal class DictionaryPackStore(private val root: File, private val rime: Fil
             DictionaryHelper.parseImportTables(header.toString()).forEach { collect(it, depth + 1) }
         }
         collect("rime_frost", 0)
-        require(missing.isEmpty()) { "拼音不在本机白霜主词典音节表中：${missing.take(20).joinToString()}" }
+        require(missing.isEmpty()) {
+            val examples = entries.asSequence().filter { it.code.split(' ').any(missing::contains) }
+                .take(4).joinToString("、") { "「${it.word}」" }
+            "拼音不在本机白霜主词典音节表中：${missing.take(20).joinToString()}。请核对${examples}的拼音。"
+        }
     }
 
     private fun pruneSources() {

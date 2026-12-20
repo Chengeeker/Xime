@@ -6,6 +6,23 @@ import org.junit.Test
 import java.net.InetAddress
 
 class DictionaryCatalogTest {
+    @Test fun missingCorruptOrOutdatedCatalogCannotAuthorizeAManualDownload() {
+        val entry = DictionaryCatalog.parse(manifest(), manifestUrl).single()
+        val file = java.io.File.createTempFile("dictionary-catalog", ".json")
+        try {
+            file.writeBytes(manifest())
+            assertEquals(listOf(entry), DictionaryCloudUpdates.readCatalog(file, manifestUrl))
+            assertFalse(entry.copy(version = "stale") in DictionaryCloudUpdates.readCatalog(file, manifestUrl))
+            file.writeText("{broken")
+            assertTrue(DictionaryCloudUpdates.readCatalog(file, manifestUrl).isEmpty())
+            file.writeBytes(ByteArray(DictionaryCatalog.MAX_MANIFEST + 1))
+            assertTrue(DictionaryCloudUpdates.readCatalog(file, manifestUrl).isEmpty())
+        } finally {
+            file.delete()
+        }
+        assertTrue(DictionaryCloudUpdates.readCatalog(file, manifestUrl).isEmpty())
+    }
+
     @Test fun catalogStateRequiresCommittedCompilation() {
         val entry = DictionaryCatalog.parse(manifest(), manifestUrl).single()
         val pack = InstalledDictionaryPack(entry.id, entry.name, entry.version, true, "a".repeat(64), entry.entryCount,
@@ -68,7 +85,8 @@ class DictionaryCatalogTest {
         val local = InstalledDictionaryPack(entry.id, entry.name, entry.version, true, "a".repeat(64), entry.entryCount,
             packageHash = entry.sha256)
         val snapshot = DictionaryPackSnapshot(listOf(local), null, emptyList(), false)
-        assertEquals(CatalogInstallationState.UPDATE_AVAILABLE, snapshot.catalogState(entry))
+        assertEquals(CatalogInstallationState.LOCAL_COPY, snapshot.catalogState(entry))
+        assertEquals(CatalogInstallationState.LOCAL_COPY, snapshot.copy(installed = listOf(local.copy(version = "0.1.0"))).catalogState(entry))
         assertFalse(snapshot.hasPendingChange(entry.id))
         assertTrue(snapshot.copy(pending = listOf(local.copy(enabled = false))).hasPendingChange(entry.id))
     }

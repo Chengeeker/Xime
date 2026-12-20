@@ -168,7 +168,8 @@ fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
                                 pack.enabled -> "已在白霜方案中启用"
                                 else -> "已停用"
                             }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (pack.sourceUrl.isNotBlank()) Text("订阅：${pack.sourceUrl}", style = MaterialTheme.typography.bodySmall)
+                            Text(if (pack.sourceUrl.isBlank()) "本地安装，不自动更新" else "订阅：${pack.sourceUrl}",
+                                style = MaterialTheme.typography.bodySmall)
                             Row {
                                 if (pack.id in state.snapshot.needsRepair && !changing) {
                                     TextButton(enabled = !state.busy, onClick = { model.toggle(pack.id, true) }) { Text("重新部署") }
@@ -218,13 +219,14 @@ fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
                         CatalogInstallationState.NEEDS_SCHEMA -> onOpenSchemas()
                         CatalogInstallationState.NEEDS_REPAIR, CatalogInstallationState.DISABLED -> model.toggle(entry.id, true)
                         CatalogInstallationState.AVAILABLE, CatalogInstallationState.UPDATE_AVAILABLE,
-                        CatalogInstallationState.ROLLED_BACK -> model.installCloud(entry)
+                        CatalogInstallationState.LOCAL_COPY, CatalogInstallationState.ROLLED_BACK -> model.installCloud(entry)
                         else -> Unit
                     }
                 }) {
                 Text(when (installation) {
                     CatalogInstallationState.AVAILABLE -> "校验并安装"
                     CatalogInstallationState.UPDATE_AVAILABLE -> "校验并更新"
+                    CatalogInstallationState.LOCAL_COPY -> "切换到云端版"
                     CatalogInstallationState.ROLLED_BACK -> "手动装回此版"
                     CatalogInstallationState.HASH_CONFLICT -> "已阻止安装"
                     CatalogInstallationState.OTHER_SOURCE -> "来自其他订阅"
@@ -239,7 +241,8 @@ fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
             dismissButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
     }
     state.preview?.let { preview ->
-        val existing = (state.snapshot.pending ?: state.snapshot.installed).find { it.id == preview.id }
+        val existing = preview.replaces
+        val duplicate = preview.unchanged
         val rows = rememberLazyListState()
         val installationError = state.message.takeIf { state.failed && it.isNotBlank() }
         LaunchedEffect(installationError) { if (installationError != null) rows.scrollToItem(0) }
@@ -247,22 +250,35 @@ fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
             maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = { LazyColumn(Modifier.heightIn(max = 360.dp), state = rows, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (installationError != null) item { Text(installationError, color = MaterialTheme.colorScheme.error) }
-                item { Text("${preview.entries.size} 条有效词条 · 去重 ${preview.duplicates} 条 · ${preview.encoding}") }
+                items(preview.errors) { Text(it, color = MaterialTheme.colorScheme.error) }
+                item {
+                    val label = if (preview.canInstall) "条有效词条" else "条待核对词条"
+                    Text("${preview.entries.size} $label · 去重 ${preview.duplicates} 条 · ${preview.encoding}")
+                }
                 if (preview.skippedRows > 0) item { Text("已跳过 ${preview.skippedRows} 条待审核或不收录的词条。") }
                 if (preview.generatedReadings > 0) item { Text("已在本机补全 ${preview.generatedReadings} 行拼音，请核对读音。") }
                 if (existing != null && preview.canInstall) item {
                     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
-                        val hint = if (preview.id.startsWith("local_")) "另存专题请先改文件名。" else "两个词库的 ID 相同。"
-                        Text("将替换「${existing.name}」原有的 ${existing.entryCount} 条。$hint", Modifier.fillMaxWidth().padding(12.dp))
+                        val hint = when {
+                            existing.sourceUrl.isNotBlank() -> "替换后改用本地版本，此词库将停止自动更新。"
+                            preview.id.startsWith("local_") -> "另存专题请先改文件名。"
+                            else -> "两个词库的 ID 相同。"
+                        }
+                        val message = if (duplicate) "词库内容相同，无需重复安装。"
+                            else "将替换「${existing.name}」原有的 ${existing.entryCount} 条。$hint"
+                        Text(message, Modifier.fillMaxWidth().padding(12.dp))
                     }
                 }
-                items(preview.errors) { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (preview.entries.size > 40) item { Text("预览前 40 条，安装包含全部有效词条。", style = MaterialTheme.typography.bodySmall) }
+                if (preview.entries.size > 40) item { Text("仅预览前 40 条。", style = MaterialTheme.typography.bodySmall) }
                 items(preview.entries.take(40)) { Text("${it.word}  ${it.code}", style = MaterialTheme.typography.bodySmall) }
             } },
-            confirmButton = { Button(enabled = preview.canInstall && !state.busy, onClick = model::install) {
-                Text(if (existing != null && preview.canInstall) "替换词库" else "安装词库")
+            confirmButton = { Button(enabled = preview.canInstall && !duplicate && !state.busy, onClick = model::install) {
+                Text(when {
+                    duplicate -> "内容相同"
+                    existing != null && preview.canInstall -> "替换词库"
+                    else -> "安装词库"
+                })
             } },
             dismissButton = { TextButton(enabled = !state.busy, onClick = model::dismissPreview,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("取消") } })
@@ -280,6 +296,7 @@ private fun dictionaryTime(timestamp: Long): String = if (timestamp <= 0) "尚�
 private fun catalogInstallationText(state: CatalogInstallationState): String = when (state) {
     CatalogInstallationState.AVAILABLE -> "尚未安装"
     CatalogInstallationState.UPDATE_AVAILABLE -> "可更新为此版本"
+    CatalogInstallationState.LOCAL_COPY -> "本地版本不会自动更新。切换后，此订阅将替换本地版并保留启停状态。"
     CatalogInstallationState.ROLLED_BACK -> "已回退，自动更新会跳过此版本。下个新版本仍会自动更新。"
     CatalogInstallationState.HASH_CONFLICT -> "同一版本的校验值已变化，已阻止安装。请等待发布者提供新版本。"
     CatalogInstallationState.OTHER_SOURCE -> "其他订阅已安装同名词库。切换来源前，请先卸载原词库。"

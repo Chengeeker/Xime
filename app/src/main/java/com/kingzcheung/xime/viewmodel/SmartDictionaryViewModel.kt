@@ -77,7 +77,7 @@ class SmartDictionaryViewModel(application: Application) : AndroidViewModel(appl
     fun dismissPreview() { mutableState.update { it.copy(preview = null) } }
     fun install() = operation {
         val preview = mutableState.value.preview ?: return@operation
-        DictionaryPackManager.stage(context, preview)
+        DictionaryPackManager.stagePreview(context, preview)
         mutableState.update { it.copy(preview = null) }
         applyAndRefresh()
     }
@@ -96,7 +96,8 @@ class SmartDictionaryViewModel(application: Application) : AndroidViewModel(appl
             DictionaryCloudUpdates.subscribe(context, url)
             mutableState.update { it.copy(message = "目录订阅已添加") }
         } else {
-            val preview = DictionaryCloudUpdates.previewDirect(url.trim(), hash.trim())
+            val parsed = DictionaryCloudUpdates.previewDirect(url.trim(), hash.trim())
+            val preview = DictionaryPackManager.inspectPreview(context, parsed)
             mutableState.update { it.copy(preview = preview) }
         }
         refresh()

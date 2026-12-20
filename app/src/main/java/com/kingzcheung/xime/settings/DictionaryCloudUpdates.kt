@@ -73,12 +73,16 @@ object DictionaryCloudUpdates {
         error("词库下载失败")
     }
 
+    internal fun readCatalog(file: File, url: String): List<CloudDictionary> = try {
+        if (!file.isFile || file.length() > DictionaryCatalog.MAX_MANIFEST) emptyList() else
+            DictionaryCatalog.parse(file.inputStream().use { DictionaryPackFormat.readBounded(it, DictionaryCatalog.MAX_MANIFEST) }, url)
+    } catch (_: Exception) {
+        emptyList()
+    }
+
     suspend fun state(context: Context): DictionaryCloudState = withContext(Dispatchers.IO) {
         val urls = subscriptions(context)
-        val catalog = urls.flatMap { url ->
-            val file = cacheFile(context, url)
-            if (file.isFile) runCatching { DictionaryCatalog.parse(file.readBytes(), url) }.getOrDefault(emptyList()) else emptyList()
-        }
+        val catalog = urls.flatMap { url -> readCatalog(cacheFile(context, url), url) }
         val prefs = prefs(context)
         DictionaryCloudState(urls, prefs.getBoolean("automatic", false), prefs.getLong("hours", 24), catalog,
             prefs.getLong("lastCheck", 0), prefs.getString("error", "").orEmpty(), prefs.getLong("lastAttempt", 0))
@@ -184,6 +188,10 @@ object DictionaryCloudUpdates {
             }
             if (current?.sourceUrl == entry.manifestUrl && !DictionaryCatalog.needsUpdate(entry, current)) {
                 return@withLock "已安装此版本"
+            }
+            val cache = cacheFile(context, entry.manifestUrl)
+            require(entry in readCatalog(cache, entry.manifestUrl)) {
+                "目录已变更，请重新检查更新后选择词库"
             }
             downloadAndStage(context, entry, current, automatic = false)
             DictionaryPackManager.applyPending(context)

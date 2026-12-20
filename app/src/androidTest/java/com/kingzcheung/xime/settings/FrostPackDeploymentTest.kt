@@ -254,6 +254,22 @@ class FrostPackDeploymentTest {
             assertEquals(updated.installed, DictionaryPackManager.snapshot(context).installed)
             verify()
             Log.i("FrostPackLab", "rollback held across automatic check, conflict refused, manual update verified")
+            val local = DictionaryPackManager.inspectPreview(context, older)
+            assertEquals(entry.manifestUrl, local.replaces!!.sourceUrl)
+            DictionaryPackManager.stagePreview(context, local)
+            DictionaryPackManager.applyPending(context)
+            verify(newWord = false)
+            val detached = DictionaryPackManager.snapshot(context, true)
+            assertEquals(CatalogInstallationState.LOCAL_COPY, detached.catalogState(entry))
+            assertEquals(0, DictionaryCloudUpdates.check(context, installUpdates = true))
+            assertEquals(detached, DictionaryPackManager.snapshot(context, true))
+            val outdated = runCatching { DictionaryCloudUpdates.install(context, entry.copy(version = "0.0.0+stale")) }.exceptionOrNull()
+            assertTrue(outdated is IllegalArgumentException && outdated.message.orEmpty().contains("目录已变更"))
+            assertEquals(detached, DictionaryPackManager.snapshot(context, true))
+            DictionaryCloudUpdates.install(context, entry)
+            assertEquals(updated.installed, DictionaryPackManager.snapshot(context).installed)
+            verify()
+            Log.i("FrostPackLab", "local replacement survived automatic check, explicit subscription restored")
         } finally {
             DictionaryCloudUpdates.configure(context, false, 24)
             withTimeout(20_000) { while (jobs().isNotEmpty()) delay(100) }
@@ -288,6 +304,7 @@ class FrostPackDeploymentTest {
     private suspend fun install() {
         val catalog = DictionaryCatalog.parse(File(context.cacheDir, "manifest.json").readBytes(), manifestUrl)
         val online = args.getString("pages") == "live"
+        if (online) DictionaryCloudUpdates.check(context)
         DictionaryPackManager.setInputActive(true)
         try {
             for (id in listOf("genshin", "hotwords")) {
