@@ -5,6 +5,9 @@ import android.util.Log
 import com.kingzcheung.xime.util.FileLogger
 import java.io.File
 
+internal fun isFrostFlypy(id: String): Boolean =
+    id == "rime_frost_double_pinyin_flypy" || id == "rime_frost_mixed_flypy"
+
 /**
  * 邻键误触纠错插件的 JNI 接口（librime translator: correction_translator）：
  *  1. 把最近按键的几何（字母 + off_x/off_y）作为**先验侧信道**送入 librime 插件；
@@ -135,6 +138,9 @@ object CorrectionNative {
 
     /** 幂等注入 schema 补丁；返回 true 表示本次写入了补丁（调用方需触发部署）。 */
     fun ensureSchemaPatch(schema: String, userDataDir: String): Boolean {
+        // 白霜全拼直接在内置方案声明，三种白霜均不改写用户的 custom.yaml。
+        val id = schema.trim()
+        if (id == "rime_frost" || isFrostFlypy(id)) return false
         if (!loaded) return false
         return try {
             nativeEnsureCorrectedSchemaPatch(schema, userDataDir)

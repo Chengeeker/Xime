@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -612,6 +613,8 @@ fun SwipeableKeyButton(
     var gesturePeakDx by remember { mutableStateOf(0f) }
     // 本次手势是否已产出点击（点击分支与拖拽兜底共用出口，先到者生效）
     var clickEmitted by remember { mutableStateOf(false) }
+    val currentEditorId by rememberUpdatedState(LocalQwertyEditorId.current)
+    var pressedEditor by remember { mutableLongStateOf(0L) }
     // 按键坐标日志：记录本次按下的局部坐标（相邻键纠错数据采集，关闭时零开销）
     var lastPressOffset by remember { mutableStateOf(Offset.Zero) }
     val currentText by rememberUpdatedState(text)
@@ -647,20 +650,20 @@ fun SwipeableKeyButton(
     // 横向接管阈值：低于父层光标手势激活阈值（60dp），使配置了左右滑的键优先接管横向滑动
     val horizontalSwipeSuppressThreshold = with(density) { 30.dp.toPx() }
     val suppressCursorMove = LocalSuppressCursorMove.current
+    val cursorGesture = LocalCursorGestureActive.current
 
     /**
      * 本次手势的唯一点击出口：点击分支与拖拽兜底共用，先到者生效。
      * 只有被判成滑动（含 `action: none`）或横向光标手势时才不点击。
      */
     fun emitClick(atX: Float, atY: Float) {
-        if (clickEmitted) return
+        if (clickEmitted || pressedEditor != currentEditorId()) return
         // 被判成滑动（含 action: none）或横向光标手势时本就不该上屏
         val swiped = hasTriggeredSwipeUp || hasTriggeredSwipeDown ||
             hasTriggeredSwipeLeft || hasTriggeredSwipeRight
-        if (swiped || gesturePeakDx >= horizontalClickCancelThreshold) return
+        if (swiped || cursorGesture.value || gesturePeakDx >= horizontalClickCancelThreshold) return
         clickEmitted = true
-        KeyTapLogger.recordTap(currentText, atX, atY, buttonBounds, density.density)
-        currentOnClick()
+        KeyTapLogger.dispatchTap(currentText, atX, atY, buttonBounds, density.density, currentOnClick)
     }
 
     // 只有玻璃态才禁用投影：半透明键帽上叠投影会透成一圈脏边。
@@ -743,6 +746,7 @@ fun SwipeableKeyButton(
                         currentOnSwipeStateChange?.invoke(SwipeState(false, null, false, emptyList(), false, null), buttonBounds)
                     },
                     onDrag = { change, dragAmount ->
+                        if (pressedEditor != currentEditorId()) return@detectDragGestures
                         dragOffsetX += dragAmount.x
                         dragOffsetY += dragAmount.y
                         // 横向净位移峰值（横向分量占优时），与父层光标手势同口径
@@ -814,6 +818,7 @@ fun SwipeableKeyButton(
                     // 容差点击：不因指针漂出键格（isOutOfBounds）而取消，见 detectTolerantTapGestures
                     detectTolerantTapGestures(
                         onPress = { offset ->
+                            pressedEditor = currentEditorId()
                             lastPressOffset = offset
                             isPressed = true
                             // 新手势：重置出口与横向峰值
@@ -844,6 +849,7 @@ fun SwipeableKeyButton(
                     // 新手势：重置出口与横向峰值
                     clickEmitted = false
                     gesturePeakDx = 0f
+                    pressedEditor = currentEditorId()
                     lastPressOffset = down.position
                     var localLongPressTriggered = false
                     var selectedIdx = 0
@@ -857,6 +863,7 @@ fun SwipeableKeyButton(
 
                     val longPressJob = scope.launch {
                         delay(400L)
+                        if (pressedEditor != currentEditorId()) return@launch
                         localLongPressTriggered = true
                         view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                         currentOnSwipeStateChange?.invoke(
@@ -922,7 +929,7 @@ fun SwipeableKeyButton(
                                 completed = true
                                 if (localLongPressTriggered) {
                                     val selected = items.getOrNull(selectedIdx)
-                                    if (selected != null) {
+                                    if (selected != null && pressedEditor == currentEditorId()) {
                                         // 长按已产出选择：本次手势不再补点击
                                         clickEmitted = true
                                         KeyTapLogger.recordTap(selected, downX, downY, buttonBounds, density.density)
@@ -1903,6 +1910,9 @@ fun SwipeableKeyButtonLandscape(
     var dragActivated by remember { mutableStateOf(false) }
     // 本次手势是否已产出点击/已被滑动否决：点击分支与拖拽兜底共用，先到者生效
     var clickEmitted by remember { mutableStateOf(false) }
+    val currentEditorId by rememberUpdatedState(LocalQwertyEditorId.current)
+    var pressedEditor by remember { mutableLongStateOf(0L) }
+    var lastPressOffset by remember { mutableStateOf(Offset.Zero) }
 
     val currentText by rememberUpdatedState(text)
     val currentSwipeText by rememberUpdatedState(swipeText)
@@ -1931,6 +1941,9 @@ fun SwipeableKeyButtonLandscape(
     // 横向接管阈值：低于父层光标手势激活阈值（60dp），使配置了左右滑的键优先接管横向滑动
     val horizontalSwipeSuppressThreshold = with(density) { 18.dp.toPx() }
     val suppressCursorMove = LocalSuppressCursorMove.current
+    val cursorGesture = LocalCursorGestureActive.current
+    val horizontalClickCancelThreshold = with(density) { 60.dp.toPx() }
+    var draggedForCursor by remember { mutableStateOf(false) }
     val bubbleShowThresholdUp = swipeUpThreshold * 0.3f
     val bubbleShowThresholdDown = swipeDownThreshold * 0.3f
 
@@ -1939,14 +1952,18 @@ fun SwipeableKeyButtonLandscape(
      * 已判为滑动（任一方向）时不点击，避免「上滑后又补一个 tap」。
      */
     fun emitClick() {
-        if (clickEmitted) return
+        if (clickEmitted || pressedEditor != currentEditorId() || draggedForCursor || cursorGesture.value) return
         val shouldClick = shouldEmitLandscapeClick(
             clickEmitted, hasTriggeredSwipeUp, hasTriggeredSwipeDown,
             hasTriggeredSwipeLeft, hasTriggeredSwipeRight
         )
         // 无论是否上屏都封口：一次手势最多一次点击，滑过之后不再补点
         clickEmitted = true
-        if (shouldClick) currentOnClick()
+        if (shouldClick) {
+            KeyTapLogger.dispatchTap(
+                currentText, lastPressOffset.x, lastPressOffset.y, buttonBounds, density.density, currentOnClick,
+            )
+        }
     }
 
     // 只有玻璃态才禁用投影：半透明键帽上叠投影会透成一圈脏边。
@@ -2048,7 +2065,12 @@ fun SwipeableKeyButtonLandscape(
                                 isSwipeDown = false
                                 currentOnSwipeStateChange?.invoke(SwipeState(), buttonBounds)
                             },
-                            onDrag = { _: androidx.compose.ui.input.pointer.PointerInputChange, dragAmount: Offset ->
+                            onDrag = { change, dragAmount ->
+                                if (pressedEditor != currentEditorId()) return@detectDragGestures
+                                val delta = change.position - lastPressOffset
+                                if (abs(delta.x) >= horizontalClickCancelThreshold && abs(delta.x) > abs(delta.y) * 4f) {
+                                    draggedForCursor = true
+                                }
                                 dragOffsetX += dragAmount.x
                                 dragOffsetY += dragAmount.y
 
@@ -2119,7 +2141,10 @@ fun SwipeableKeyButtonLandscape(
                 if (currentLongPressItems.isNullOrEmpty() || currentOnLongPressSelect == null) {
                     // 容差点击：不因指针漂出键格（isOutOfBounds）而取消，见 detectTolerantTapGestures
                     detectTolerantTapGestures(
-                        onPress = {
+                        onPress = { offset ->
+                            pressedEditor = currentEditorId()
+                            draggedForCursor = false
+                            lastPressOffset = offset
                             isPressed = true
                             // 新手势：重置点击出口
                             clickEmitted = false
@@ -2136,6 +2161,9 @@ fun SwipeableKeyButtonLandscape(
                 } else {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        pressedEditor = currentEditorId()
+                        draggedForCursor = false
+                        lastPressOffset = down.position
                         isPressed = true
                         // 新手势：重置点击出口
                         clickEmitted = false
@@ -2149,6 +2177,7 @@ fun SwipeableKeyButtonLandscape(
 
                         val longPressJob = scope.launch {
                             delay(400L)
+                            if (pressedEditor != currentEditorId()) return@launch
                             localLongPressTriggered = true
                             view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                             currentOnSwipeStateChange?.invoke(
@@ -2209,7 +2238,7 @@ fun SwipeableKeyButtonLandscape(
                                     completed = true
                                     if (localLongPressTriggered) {
                                         val selected = items.getOrNull(selectedIdx)
-                                        if (selected != null) {
+                                        if (selected != null && pressedEditor == currentEditorId()) {
                                             // 长按已产出选择：本次手势不再补点击
                                             clickEmitted = true
                                             currentOnLongPressSelect?.invoke(selected)

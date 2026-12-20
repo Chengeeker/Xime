@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
@@ -72,6 +73,46 @@ class KeycapRenderingTest {
                 assertFalse("$alpha $setting", reference.sameAs(snapshot(setting)))
             }
         }
+    }
+
+    @Test
+    fun letterOnlyCommitsToItsOriginalEditorAndNeverAfterCursorDrag() {
+        val presses = mutableListOf<String>()
+        var owner = 0L
+        var qPosition = 0.055f
+        compose.setContent {
+            qPosition = if (isTablet()) 0.14f else 0.055f
+            XimeTheme {
+                KeyboardLayout(
+                    onKeyPress = { presses.add(it) },
+                    viewModel = viewModel(),
+                    callbacks = KeyboardCallbacks(
+                        onKeyPress = { key, _ -> presses.add(key) },
+                        onCandidateSelect = {},
+                        currentEditorId = { owner },
+                    ),
+                    uiState = KeyboardUiState(currentSchemaId = "rime_frost", schemaName = "拼音"),
+                    isAsciiMode = false,
+                    modifier = Modifier.fillMaxWidth().height(230.dp).testTag("keys"),
+                )
+            }
+        }
+        val keys = compose.onNodeWithTag("keys")
+        keys.performTouchInput { down(percentOffset(qPosition, 0.13f)) }
+        compose.runOnIdle { owner++ }
+        keys.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(emptyList<String>(), presses) }
+        keys.performTouchInput {
+            val start = percentOffset(qPosition, 0.13f)
+            down(start)
+            moveTo(start + Offset(72.dp.toPx(), 0f))
+            moveTo(start + Offset(98.dp.toPx(), 0f))
+            moveTo(start + Offset(4.dp.toPx(), 0f))
+            up()
+        }
+        compose.runOnIdle { assertEquals(emptyList<String>(), presses) }
+        keys.performTouchInput { click(percentOffset(qPosition, 0.13f)) }
+        compose.runOnIdle { assertEquals(1, presses.size) }
     }
 
     @Test

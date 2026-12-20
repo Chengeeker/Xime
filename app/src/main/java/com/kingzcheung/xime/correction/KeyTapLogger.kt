@@ -49,7 +49,7 @@ object KeyTapLogger {
 
     internal fun changeEditor(allowed: Boolean) {
         editorAllowsCapture = false
-        if (CorrectionPriors.enabled) CorrectionPriors.clear()
+        if (CorrectionPriors.enabled) CorrectionPriors.invalidateTaps()
         editorAllowsCapture = allowed
     }
 
@@ -99,22 +99,29 @@ object KeyTapLogger {
                 put("d", density)
             })
         }
-        // 邻键纠错（librime 插件版）：把按键几何作为先验送入插件（off 用同口径）
-        if (CorrectionPriors.enabled && key.length == 1) {
-            val ch = key[0].lowercaseChar()
-            if (ch in 'a'..'z') {
-                val hasGeom = kb.width > 0f && kb.height > 0f &&
-                    buttonBounds.width > 0f && buttonBounds.height > 0f
-                val offX = if (hasGeom) (localX - buttonBounds.width / 2f) / buttonBounds.width else null
-                val offY = if (hasGeom) (localY - buttonBounds.height / 2f) / buttonBounds.height else null
-                CorrectionPriors.onTapLetter(
-                    pressedIdx = ch - 'a',
-                    offXValue = offX,
-                    offYValue = offY,
-                    schema = runCatching { schemaProvider?.invoke() ?: "" }.getOrDefault(""),
-                )
-            }
-        }
+    }
+
+    internal fun dispatchTap(
+        key: String, x: Float, y: Float, bounds: Rect, density: Float, click: () -> Unit,
+    ) {
+        recordTap(key, x, y, bounds, density)
+        if (!editorAllowsCapture || !CorrectionPriors.enabled) return click()
+        val letter = key.singleOrNull()?.lowercaseChar() ?: return click()
+        if (letter !in 'a'..'z') return click()
+        val schema = runCatching { schemaProvider?.invoke() }.getOrNull()
+        if (schema.isNullOrBlank() || isFrostFlypy(schema)) return click()
+        val kb = keyboardBounds
+        val hasGeometry = kb.width > 0f && kb.height > 0f && bounds.width > 0f && bounds.height > 0f
+        if (schema == "rime_frost" && (!hasGeometry || !x.isFinite() || !y.isFinite() ||
+            !bounds.width.isFinite() || !bounds.height.isFinite())
+        ) return click()
+        val tap = CorrectionTap(
+            letter,
+            if (hasGeometry) (x - bounds.width / 2f) / bounds.width else Float.NaN,
+            if (hasGeometry) (y - bounds.height / 2f) / bounds.height else Float.NaN,
+            schema, CorrectionPriors.tapEpoch,
+        )
+        CorrectionTap.dispatch(tap, click)
     }
 
     /** 记录一次 Rime 组合快照（输入编码、上屏长度与候选纠错标记）。 */

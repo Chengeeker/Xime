@@ -220,6 +220,8 @@ object BackupManager {
             if(failure is kotlinx.coroutines.CancellationException)throw failure
             return Result.failure(failure)
         }
+        // 备份中的方案文件和版本号来自另一份安装，下一次启动按本机清单重新核对。
+        SettingsPreferences.setRimeFrostAssetsRevision(context, "")
         val followUp=afterRestore(context,outcome.getOrThrow())
         return Result.success(if(followUp.isNotEmpty())"资料已写入，但"+followUp.joinToString("；")+"。请重启应用后重试。"+(if(skipped>0)"部分旧插件配置无法解密，已保留当前配置。" else "") else if(skipped>0)"方案与设置已恢复；$skipped 个旧插件配置无法用本机密钥解密，已保留当前配置，请从原设备重新制作有密码的备份。重启应用后生效。" else "方案与设置已恢复，重启应用后生效。插件服务是否接受恢复的凭据，需通过对应插件连接测试确认。")
     }

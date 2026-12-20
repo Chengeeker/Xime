@@ -6,6 +6,7 @@ import android.view.inputmethod.EditorInfo
 import com.kingzcheung.xime.association.AssociationManager
 import com.kingzcheung.xime.service.CandidateAction
 import com.kingzcheung.xime.correction.CorrectionPriors
+import com.kingzcheung.xime.correction.CorrectionTap
 import com.kingzcheung.xime.correction.KeyTapLogger
 import com.kingzcheung.xime.keyboard.OverlayRoute
 import com.kingzcheung.xime.rime.RimeCandidate
@@ -47,6 +48,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         if (owner != service.keySessionId) return
         if (service.passwordEditor) return
         val transformed = if (service.isSecretEditor()) null else service.candidateTransform.transformFor(result)
+        if (owner != service.keySessionId || service.passwordEditor) return
         if (KeyTapLogger.enabled && KeyTapLogger.editorAllowsCapture) {
             KeyTapLogger.recordComposition(
                 result.inputText,
@@ -55,11 +57,11 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                 result.candidates.map { it.comment == CORRECTION_COMMENT },
             )
         }
-        if (KeyTapLogger.editorAllowsCapture) CorrectionPriors.syncWithComposition(result.inputText)
+        if (CorrectionPriors.enabled && KeyTapLogger.editorAllowsCapture && !service.isSecretEditor()) {
+            CorrectionPriors.syncWithComposition(result.inputText, service.uiState.value.currentSchemaId, result.isAsciiMode)
+        }
 
-        // 纠错候选升位：引擎把纠错候选排在末尾（插件 quality=-1000），展示层把它提到
-        // 首选之后（二选起）。语义：首选必须留给正常候选（无法确认用户真的按错了），
-        // 但纠错埋到几十名开外就失去了意义。
+        // 保留正常首选，纠错词从第二位显示，选词时仍按原始索引提交。
         val baseCandidates = transformed?.candidates ?: result.candidates.toList()
         val baseActions = transformed?.actions ?: emptyList()
         val promoted = promoteCorrectionCandidates(baseCandidates, baseActions)
@@ -119,6 +121,9 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         if (key.isEmpty()) return
         val owner = service.keySessionId
         val password = service.passwordEditor
+        val tap = if (CorrectionPriors.enabled && !service.isSecretEditor() && !isShifted &&
+            !service.uiState.value.isAsciiMode
+        ) CorrectionTap.claim(key) else null
         if (service.voiceRecognitionHandler.hasPendingSpeech) {
             // 硬件/手势也可能从后台派键。交还 composing 与处理该键必须有序。
             if (android.os.Looper.myLooper() != service.mainHandler.looper) {
@@ -204,6 +209,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                         if (isLetter && isChineseMode) {
                             // 中文模式：字母进 Rime 拼音组合，候选栏选词后经 commitText 重定向进面板输入框
                             val keyCode = key.lowercase()[0].code
+                            if (CorrectionPriors.enabled) CorrectionPriors.clear()
                             val result = service.rimeEngine.processKeyAndGetResult(keyCode, 0)
                             if (result.processed) {
                                 sendTransformedResult(result)
@@ -700,12 +706,23 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                                     editingInput.substring(editingCaret)
                                 service.editingCaretPos = editingCaret + 1
                                 service.editingCaretInput = newInput
+                                if (CorrectionPriors.enabled) CorrectionPriors.clear()
                                 service.rimeEngine.setInput(newInput)
                                 sendTransformedResult(service.rimeEngine.getProcessResult(true), owner) {
                                     if (service.calculatorEngine.isActive()) updateCalculatorCandidates()
                                 }
                                 return@launch
                             } else {
+                                if (owner != service.keySessionId) return@launch
+                                if (CorrectionPriors.enabled) {
+                                    val current = service.uiState.value
+                                    CorrectionPriors.beforeKey(
+                                        tap, current.currentSchemaId,
+                                        !current.isAsciiMode && !current.showQuickSendForm &&
+                                            !current.toolPanelInputFocused && !service.isSecretEditor(),
+                                    )
+                                    if (owner != service.keySessionId) return@launch
+                                }
                                 val result = service.rimeEngine.processKeyAndGetResult(keyCode, mask)
                             if (result.processed) {
                                 if (isShiftedChinese && result.committedText != char) {
@@ -998,6 +1015,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             return
         }
         // 会话日志：退格前输入串（用于识别"回删重打"纠错对）
+        val deleteEpoch = CorrectionPriors.tapEpoch
         KeyTapLogger.recordDelete(candState.inputText, candState.pendingEnglishText)
         // 退格改变输入上下文：使在途的联想预测结果失效，防止过期结果迟到回填
         // associationCandidates，导致长按退格删除时候选栏在"联想词↔空"之间闪动。
@@ -1069,6 +1087,14 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                 } else {
                     service.rimeEngine.processKey(0xff08, 0)
                     val result = service.rimeEngine.getProcessResult(true)
+                    if (owner != service.keySessionId) return
+                    if (CorrectionPriors.enabled && !result.isAsciiMode && !service.isSecretEditor() &&
+                        result.committedText.isEmpty() && result.inputText.isNotEmpty()
+                    ) {
+                        CorrectionPriors.afterDelete(
+                            candState.inputText, result.inputText, service.uiState.value.currentSchemaId, deleteEpoch,
+                        )
+                    }
                     if (result.inputText.isEmpty()) {
                         service.rimeEngine.clearComposition()
                         // T9 部分提交：剩余编码删完后，已上屏/ composing 的部分候选词无法用
@@ -1396,6 +1422,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
      */
     private suspend fun clearInputStateForKeys(owner: Long, clearCalculator: Boolean = true) {
         if (owner != service.keySessionId) return
+        if (CorrectionPriors.enabled) CorrectionPriors.clear()
         if (clearCalculator) {
             service.calculatorEngine.clear()
             updateCalculatorCandidates()

@@ -82,15 +82,16 @@ ExactLookup LookupExactCode(Dictionary* dict, UserDictionary* user_dict,
                             const hash_set<std::string>* blacklist,
                             size_t max_entries,
                             bool use_user_dict,
-                            bool use_freq) {
+                            bool use_freq,
+                            bool frost_full) {
   ExactLookup r;
   if (code.empty() || !dict || !dict->loaded())
     return r;
   float lang = -30.0f;
   CodeState state = CodeState::kEmpty;
-  // 用户词典：userdb 键即完整输入串，直接查（用户词优先出、优先计分；
-  // 其 weight = log(上屏次数) ≥ 0，天然有区分度）
-  if (use_user_dict && user_dict && user_dict->loaded()) {
+  // 五笔等原有方案仍按整码查表。白霜全拼的用户词键以空格分隔音节。
+  const bool user_enabled = use_user_dict && user_dict && user_dict->loaded();
+  if (!frost_full && user_enabled) {
     UserDictEntryIterator uter;
     user_dict->LookupWords(&uter, code, false);
     for (; !uter.exhausted() && r.entries.size() < max_entries; uter.Next()) {
@@ -133,6 +134,39 @@ ExactLookup LookupExactCode(Dictionary* dict, UserDictionary* user_dict,
           r.has_entry = true;
           state = CodeState::kWord;
           r.entries.push_back(e);
+        }
+      }
+    }
+    if (frost_full && user_enabled) {
+      // 复用整码图，不预测、不收前缀。仅接受全拼路径，排除简拼和未打完的音节。
+      auto words = user_dict->Lookup(graph, 0, 0, 0, 0.0, code.size());
+      if (words) {
+        const auto full = words->find(code.size());
+        if (full != words->end()) {
+          auto& iter = full->second;
+          size_t user_count = 0;
+          for (; !iter.exhausted() && user_count < max_entries; iter.Next()) {
+            auto e = iter.Peek();
+            if (!e || e->text.empty() || !e->IsExactMatch() ||
+                e->quality_len != code.size() || (blacklist && blacklist->count(e->text)))
+              continue;
+            auto same = std::find_if(r.entries.begin(), r.entries.end(),
+                                     [&](const auto& item) { return item->text == e->text; });
+            if (same != r.entries.end() && same < r.entries.begin() + user_count)
+              continue;
+            if (same != r.entries.end())
+              r.entries.erase(same);
+            r.entries.insert(r.entries.begin() + user_count++, e);
+            if (r.entries.size() > max_entries)
+              r.entries.pop_back();
+            // 有静态词时沿用原语言分。纯用户词用同尺度的概率，不抬高候选落位。
+            if (!r.has_entry) {
+              const double score = std::min(0.0, e->weight) + 18.420680743952367;
+              lang = std::max(lang, static_cast<float>(score));
+              r.has_entry = true;
+              state = CodeState::kWord;
+            }
+          }
         }
       }
     }
@@ -209,13 +243,13 @@ float CorrectionPriors::sigma_y() const {
   return calibrated_ ? sigma_y_ : 0.0f;
 }
 
-bool CorrectionPriors::LoadModels() {
+void CorrectionPriors::LoadModels(bool use_mlp) {
   std::string channel_path, freq_path;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!models_requested_)
-      return false;
-    channel_path = channel_path_;
+      return;
+    if (use_mlp) channel_path = channel_path_;
     freq_path = freq_path_;
   }
   // 词频表是默认路径的必需品（语言项的唯一真实来源），与 use_mlp 无关
@@ -224,10 +258,10 @@ bool CorrectionPriors::LoadModels() {
     if (!freq.loaded() && !freq.Load(freq_path))
       EmitLog("freq table load failed: " + freq_path);
   }
-  auto& channel = correction::ChannelModel::Instance();
-  if (!channel.loaded() && !channel_path.empty())
-    channel.Load(channel_path);
-  return channel.loaded();
+  if (!channel_path.empty()) {
+    auto& channel = correction::ChannelModel::Instance();
+    if (!channel.loaded()) channel.Load(channel_path);
+  }
 }
 
 bool CorrectionPriors::TapsFor(const std::string& code,
@@ -286,8 +320,7 @@ CorrectionTranslator::CorrectionTranslator(const Ticket& ticket)
 
   if (Config* config = engine_->schema()->config()) {
     // 配置键注入在 correction/ 命名空间（见 nativeEnsureCorrectedSchemaPatch）；
-    // 不能用 name_space_（= 组件名 correction_translator，无 @ 后缀），否则读不到、
-    // enable 保持默认 false，Query 在第一道门就静默返回。
+    // 无 @ 后缀时组件共用 translator 名空间，独立的纠错参数从 correction 下读取。
     const std::string cfg_ns = "correction";
     config->GetBool(cfg_ns + "/enable", &config_.enable);
     config->GetString(cfg_ns + "/mode", &config_.mode);
@@ -384,7 +417,7 @@ an<Translation> CorrectionTranslator::Query(const string& input,
     return nullptr;
 
   // 只处理纯字母编码（拼音反查/数字/T9 一律跳过）
-  std::string code = input;
+  const std::string& code = input;
   if (static_cast<int>(code.size()) < config_.min_code_length)
     return nullptr;
   for (char c : code) {
@@ -392,8 +425,25 @@ an<Translation> CorrectionTranslator::Query(const string& input,
       return nullptr;
   }
 
-  // 词频表是默认路径的必需品；ONNX 信道仅在 use_mlp 时加载
-  priors.LoadModels();
+  std::vector<TapInfo> taps;
+  if (!priors.TapsFor(code, &taps))
+    return nullptr;
+  const int L = static_cast<int>(code.size());
+  const bool frost = dict_name_ == "rime_frost";
+  if (frost) {
+    bool displaced = false;
+    for (const auto& tap : taps) {
+      if (!tap.has_offset)
+        return nullptr;
+      displaced |= tap.off_x != 0.0f || tap.off_y != 0.0f;
+    }
+    if (!displaced)
+      return nullptr;
+  }
+
+  // 白霜默认走几何判定和本方案字典，无需装入五笔词频表和可选信道模型。
+  if (!frost || config_.use_mlp)
+    priors.LoadModels(config_.use_mlp);
   // 词频包只在词典同名时生效（第三方方案/拼音方案用自己的词典权重）
   freq_applies_ = correction::FreqTable::Instance().loaded() &&
                   correction::FreqTable::Instance().Name() == dict_name_;
@@ -405,37 +455,46 @@ an<Translation> CorrectionTranslator::Query(const string& input,
             " applies=" + (freq_applies_ ? "1" : "0"));
   }
 
-  std::vector<TapInfo> taps;
-  if (!priors.TapsFor(code, &taps))
-    return nullptr;  // 无对齐先验：不猜（宁可不纠，也不误改）
-
-  const int L = static_cast<int>(code.size());
   auto& neighbors = correction::NeighborTable::Instance();
 
   // 信道宽度：端上自校准（MAD，见 CorrectionPriors.SetChannelParams）优先，
   // 否则用配置默认值（TSI 实测 px 换算到本机键尺寸）。
-  float sx = priors.sigma_x() > 0.0f ? priors.sigma_x() : config_.sigma_x;
-  float sy = priors.sigma_y() > 0.0f ? priors.sigma_y() : config_.sigma_y;
+  float sx = priors.sigma_x();
+  float sy = priors.sigma_y();
+  if (!(sx > 0.0f)) sx = config_.sigma_x;
+  if (!(sy > 0.0f)) sy = config_.sigma_y;
   if (!(sx > 0.02f)) sx = 0.272f;
   if (!(sy > 0.02f)) sy = 0.206f;
   const float inv_sxx = 1.0f / (sx * sx);
   const float inv_syy = 1.0f / (sy * sy);
 
-  // 1) 枚举候选：原码 + 每个位置的几何邻键单字母替换
-  std::vector<std::string> cands;
-  cands.reserve(1 + L * 4);
-  cands.push_back(code);
+  // 三类阈值都达不到时，不构造候选码，也无需构建原码音节图。
+  const float minimum = std::min({config_.min_frac_empty, config_.min_frac_prefix,
+                                  config_.min_frac_word});
+  struct Variant {
+    int pos;
+    int neighbor;
+    float projection;
+  };
+  std::vector<Variant> variants;
   for (int i = 0; i < L; ++i) {
     const int li = LetterIndex(code[i]);
-    if (li < 0)
-      return nullptr;
     for (int nb : neighbors.Neighbors(li)) {
-      std::string v = code;
-      v[i] = static_cast<char>('a' + nb);
-      cands.push_back(std::move(v));
+      float proj = 0.0f;
+      if (taps[i].has_offset) {
+        const auto d = correction::DeltaOf(li, nb);
+        const float ax = d.dx * inv_sxx;
+        const float ay = d.dy * inv_syy;
+        const float denom = d.dx * ax + d.dy * ay;
+        if (denom > 1e-6f)
+          proj = (taps[i].off_x * ax + taps[i].off_y * ay) / denom;
+        if (proj < minimum)
+          continue;
+      }
+      variants.push_back({i, nb, proj});
     }
   }
-  if (cands.size() <= 1)
+  if (variants.empty())
     return nullptr;
 
   auto& channel = correction::ChannelModel::Instance();
@@ -490,6 +549,8 @@ an<Translation> CorrectionTranslator::Query(const string& input,
   // 查无词条返回 -30（空码语义：该码在该方案下无语言证据）。
   // memo：每个候选码只查一次词典（打分与出词共用；查询含音节图构建，避免重复）。
   std::unordered_map<std::string, ExactLookup> lookup_memo;
+  const bool frost_full = frost && engine_ && engine_->schema() &&
+                          engine_->schema()->schema_id() == "rime_frost";
   auto lookup = [&](const std::string& c) -> ExactLookup {
     auto it = lookup_memo.find(c);
     if (it == lookup_memo.end()) {
@@ -497,17 +558,10 @@ an<Translation> CorrectionTranslator::Query(const string& input,
                .emplace(c, LookupExactCode(dict_.get(), user_dict_.get(), c,
                                            &blacklist(), 2,
                                            !IsUserDictDisabledFor(c),
-                                           freq_applies_))
+                                           freq_applies_, frost_full))
                .first;
     }
     return it->second;  // 值返回：unordered_map rehash 会使引用失效
-  };
-
-  auto geo_sum = [&](const std::string& c) -> float {
-    float s = 0.0f;
-    for (int i = 0; i < L; ++i)
-      s += geo_at(i, c[i]);
-    return s;
   };
 
   // 前缀态判定（原码可切分、但还没有完整词条）：用更严的 proj 阈值，见 min_frac_prefix
@@ -524,8 +578,8 @@ an<Translation> CorrectionTranslator::Query(const string& input,
       (base_lk.state == CodeState::kEmpty ||
        (config_.dead_end_len > 0 && L >= config_.dead_end_len));
   const float margin_eff = dead_end ? config_.margin_empty : config_.margin;
-  const float base_geo = geo_sum(code);
-  const float base = base_geo + config_.lambda * base_lk.lang_weight;
+  const float threshold = dead_end ? config_.min_frac_empty
+      : (base_prefix_only ? config_.min_frac_prefix : config_.min_frac_word);
 
   auto dir_prior_of = [&](int from, int to) -> float {
     switch (correction::DirOf(from, to)) {
@@ -546,45 +600,14 @@ an<Translation> CorrectionTranslator::Query(const string& input,
     std::string code;
   };
   std::vector<Hit> hits;
-  for (size_t k = 1; k < cands.size(); ++k) {
-    const std::string& v = cands[k];
-    int diff_pos = -1;
-    for (int i = 0; i < L; ++i) {
-      if (v[i] != code[i]) {
-        diff_pos = i;
-        break;
-      }
-    }
-    if (diff_pos < 0)
+  for (const auto& variant : variants) {
+    const int diff_pos = variant.pos;
+    if (taps[diff_pos].has_offset && variant.projection < threshold)
       continue;
     const int oi = LetterIndex(code[diff_pos]);
-    const int ni = LetterIndex(v[diff_pos]);
-    if (oi < 0 || ni < 0)
-      continue;
-    const correction::KeyDelta d = correction::DeltaOf(oi, ni);
-    // 方向性投影门：proj = 落点沿 d 的投影比例（1 = 正好落在邻键心，0 = 在原键心）。
-    // 用 Mahalanobis 内积（同一 σ 归一化），横/竖/斜因此在同一尺度上可比——
-    // 旧实现用各向同性 |off|，在 112×164 的键上对横向比对纵向苛刻 1.46 倍，
-    // 是"横向纠错偏少、纵向偏多"的第一层来源（真机日志里 69% 的 miss 被它整批滤掉）。
-    // 前缀态（原码可切分但还不是完整词）用更严的阈值：用户此刻多半只是还没打完，
-    // 邻近前缀常常也拼得出词，只有落点确实朝那个键走了一小半才值得打扰。
-    float proj = 1.0f;
-    if (taps[diff_pos].has_offset) {
-      const float ax = d.dx * inv_sxx;
-      const float ay = d.dy * inv_syy;
-      const float denom = d.dx * ax + d.dy * ay;
-      proj = denom > 1e-6f
-                 ? (taps[diff_pos].off_x * ax + taps[diff_pos].off_y * ay) / denom
-                 : 0.0f;
-      // 三档：空码（连前缀都不是）→ 激进；合法前缀（多半还没打完）→ 保守；
-      // 完整词 → 中间，靠语言项区分。
-      const float thr = dead_end
-                            ? config_.min_frac_empty
-                            : (base_prefix_only ? config_.min_frac_prefix
-                                                : config_.min_frac_word);
-      if (proj < thr)
-        continue;
-    }
+    const int ni = variant.neighbor;
+    std::string v = code;
+    v[diff_pos] = static_cast<char>('a' + ni);
     const float geo_gain = geo_at(diff_pos, v[diff_pos]) - geo_at(diff_pos, code[diff_pos]);
     float gain = geo_gain +
                  config_.lambda * (lookup(v).lang_weight - base_lk.lang_weight) +
@@ -593,7 +616,7 @@ an<Translation> CorrectionTranslator::Query(const string& input,
       gain += config_.cross_row_penalty;  // 旧参数（默认 0，仅显式配置时叠加）
     // 旧的前缀门（要求 geo>0）已废弃：几何项对"按偏但仍在原键格内"的常态本来就是负值
     // （真机日志里 geo 几乎全负），要求它为正等于在前缀态永久关闭纠错。
-    // 前缀态的门现在交给上面的三档 proj 阈值（min_frac_empty/prefix/word）。
+    // 前缀态由投影阈值单独限制。
     if (gain >= margin_eff)
       hits.push_back(Hit{gain, v});
   }
@@ -627,6 +650,7 @@ an<Translation> CorrectionTranslator::Query(const string& input,
     const double cand_quality =
         std::max(std::exp(lk.best_quality_weight), 1e-9) - 0.5;
     for (const auto& e : lk.entries) {
+      if (frost && produced >= config_.max_candidates) break;
       if (!e || e->text.empty() || !seen.insert(e->text).second)
         continue;
       auto cand = New<SimpleCandidate>("correction", segment.start,

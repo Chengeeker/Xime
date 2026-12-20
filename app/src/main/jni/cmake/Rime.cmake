@@ -66,17 +66,16 @@ else()
        "${T9_PLUGIN_LINK}" SYMBOLIC)
 endif()
 
-# librime-correction 源码也以顶层目录为唯一权威来源。Windows 的 librime
-# 插件 glob 不会遍历目录符号链接，因此需同步实体目录供 CMake 编译。
+# Windows 的插件扫描不遍历目录符号链接。只同步入口，Ninja 直接跟踪顶层源码。
 set(CORRECTION_PLUGIN_LINK "${CMAKE_SOURCE_DIR}/librime/plugins/librime-correction")
 if(IS_SYMLINK "${CORRECTION_PLUGIN_LINK}")
   file(REMOVE "${CORRECTION_PLUGIN_LINK}")
-elseif(EXISTS "${CORRECTION_PLUGIN_LINK}")
+elseif(NOT CMAKE_HOST_WIN32 AND EXISTS "${CORRECTION_PLUGIN_LINK}")
   file(REMOVE_RECURSE "${CORRECTION_PLUGIN_LINK}")
 endif()
 if(CMAKE_HOST_WIN32)
-  file(COPY "${CMAKE_SOURCE_DIR}/librime-correction/"
-       DESTINATION "${CORRECTION_PLUGIN_LINK}")
+  configure_file("${CMAKE_SOURCE_DIR}/librime-correction/CMakeLists.txt"
+                 "${CORRECTION_PLUGIN_LINK}/CMakeLists.txt" COPYONLY)
 else()
   file(CREATE_LINK "../../librime-correction"
        "${CORRECTION_PLUGIN_LINK}" SYMBOLIC)

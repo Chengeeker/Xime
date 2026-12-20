@@ -44,7 +44,7 @@ object CorrectionPriors {
     private const val TAG = "CorrectionPriors"
     private const val MAX_TAPS = 12
     /** 配置缺失时的兜底（xime.yaml correction.schemas 正常都有，防旧 APK/解析失败）。 */
-    private val SCHEMAS_FALLBACK = setOf("wubi86", "wubi86_pinyin", "pinyin_simp")
+    private val SCHEMAS_FALLBACK = setOf("wubi86", "wubi86_pinyin", "pinyin_simp", "rime_frost")
 
     /** 端上自校准：从本机击键行为在线估计每键偏移（滑窗中位数），持久化到
      *  filesDir（应用私有目录，随用户数据存留/卸载清除）。APK 不携带任何人的偏移数据。 */
@@ -89,14 +89,23 @@ object CorrectionPriors {
      *  dlopen——开关关闭的用户不该在冷启动/每次退格时代价这笔加载。 */
     @Volatile
     private var nativeActive = false
+    private var channelPath: String? = null
+    private var freqAttempted = false
 
     /** 最近一次推送状态（供设置页/日志诊断）。 */
     @Volatile
     var lastPush: String = tr(R.string.s_weichushihua)
 
     @Volatile
+    internal var tapEpoch = 0L
+        private set
+    private var tapSchema: String? = null
+
+    @Volatile
+    @set:Synchronized
     var enabled: Boolean = false
         set(value) {
+            if (value != field) tapEpoch++
             field = value
             if (value) {
                 val ok = ensureLoaded()
@@ -109,6 +118,7 @@ object CorrectionPriors {
                     nativeActive = false
                 }
                 letters.clear(); offX.clear(); offY.clear()
+                tapSchema = null
                 lastPush = tr(R.string.s_yiguanbi)
                 FileLogger.i(TAG, "disabled")
             }
@@ -124,9 +134,11 @@ object CorrectionPriors {
      * 供按键先验门与 schema 补丁注入（RimeEngine）共用，保证两路口径一致。
      */
     fun isCorrectionSchema(schemaId: String): Boolean {
+        val id = schemaId.trim()
+        if (isFrostFlypy(id)) return false
         val ctx = appContext ?: return false
         val schemas = KeysConfigHelper.correctionSchemas(ctx)
-        return schemaId.trim() in schemas.ifEmpty { SCHEMAS_FALLBACK }
+        return id in schemas.ifEmpty { SCHEMAS_FALLBACK }
     }
 
     @Synchronized
@@ -135,22 +147,13 @@ object CorrectionPriors {
             FileLogger.e(TAG, "no context")
             return false
         }
-        val modelPath = CorrectionNative.ensureChannelModel(ctx)
-        // 插件内部日志写进应用日志目录（文件名前缀 kime_ 便于 FileLogger 轮转管理）
-        CorrectionNative.setLogFile(FileLogger.correctionSinkPath())
-        if (modelPath == null) {
-            FileLogger.e(TAG, "channel model unavailable")
-            return false
+        if (channelPath == null) {
+            val model = CorrectionNative.ensureChannelModel(ctx) ?: return false
+            CorrectionNative.setLogFile(FileLogger.correctionSinkPath())
+            CorrectionNative.setModelPaths(model, "")
+            channelPath = model
+            loadState()
         }
-        loadState()
-        // 语言分与出词均来自各方案自己的 rime 词典（wubi86 词典已补 weight 列），
-        // 无独立码表资产。
-        val freqPath = CorrectionNative.ensureFreqTable(ctx)
-        if (freqPath == null) {
-            FileLogger.e(TAG, "freq table unavailable -> language score would be flat")
-        }
-        FileLogger.i(TAG, "channel=$modelPath freq=$freqPath")
-        CorrectionNative.setModelPaths(modelPath, freqPath ?: "")
         CorrectionNative.setEnabled(true)
         nativeActive = true
         pushChannelParams()
@@ -372,12 +375,26 @@ object CorrectionPriors {
      * 与 C++ 侧 min_off 门的口径一致。
      */
     @Synchronized
-    fun onTapLetter(pressedIdx: Int, offXValue: Float?, offYValue: Float?, schema: String) {
-        if (!enabled || !nativeActive || !KeyTapLogger.editorAllowsCapture) return
-        if (!isCorrectionSchema(schema)) return
-        if (pressedIdx !in 0..25) return
-        var ox = offXValue ?: Float.NaN
-        var oy = offYValue ?: Float.NaN
+    internal fun beforeKey(tap: CorrectionTap?, schema: String, allowed: Boolean) {
+        if (!enabled || !nativeActive) return
+        if (tap == null || !tap.accepts(schema, tapEpoch, allowed && KeyTapLogger.editorAllowsCapture) ||
+            !isCorrectionSchema(schema)
+        ) {
+            if (tapSchema != null) clear()
+            return
+        }
+        if (tapSchema != null && tapSchema != schema) clear()
+        tapSchema = schema
+        // 白霜使用自身的词频，别在开启开关时提取五笔表。
+        if (!freqAttempted && schema != "rime_frost" && schema != "pinyin_simp") {
+            val model = channelPath ?: return
+            val frequency = appContext?.let { CorrectionNative.ensureFreqTable(it) }
+            freqAttempted = true
+            if (frequency != null) CorrectionNative.setModelPaths(model, frequency)
+        }
+        val pressedIdx = tap.letter - 'a'
+        var ox = tap.x
+        var oy = tap.y
         if (!ox.isNaN() && !oy.isNaN()) {
             observe(pressedIdx, ox, oy)
             if (!actX[pressedIdx].isNaN()) {
@@ -391,19 +408,41 @@ object CorrectionPriors {
         while (letters.size > MAX_TAPS) {
             letters.removeFirst(); offX.removeFirst(); offY.removeFirst()
         }
-        // 必须在 Rime 处理本键**之前**送达：插件的 Query 发生在 ProcessKey 内，
-        // 若等 syncWithComposition（查询之后）才推送，插件永远比编码慢一拍，
-        // 尾部对齐必然失败 → 纠错永不触发。此处先推全量，sync 再做对齐校验兜底。
+        // 插件在 ProcessKey 内查询，必须先送达当前键。
         CorrectionNative.setTaps(
-            letters.toCharArray().map { it.code.toByte() }.toByteArray(),
+            letters.toCharArray().let { chars -> ByteArray(chars.size) { chars[it].code.toByte() } },
             offX.toFloatArray(),
             offY.toFloatArray()
         )
     }
 
+    // 换编辑器时连排队中的旧触点一并作废，普通退格/上屏仅清当前组合。
+    @Synchronized
+    internal fun invalidateTaps() {
+        tapEpoch++
+        clear()
+    }
+
+    // 末尾退一键只保留未删除字母的位置，清除全部旧偏移。下次实按才重新推送。
+    @Synchronized
+    internal fun afterDelete(before: String, after: String, schema: String, epoch: Long) {
+        if (!enabled || !nativeActive || epoch != tapEpoch || !KeyTapLogger.editorAllowsCapture ||
+            schema != "rime_frost" || after.length !in 1 until MAX_TAPS ||
+            before.length != after.length + 1 || !before.startsWith(after) ||
+            before.any { it !in 'a'..'z' } || letters.isNotEmpty()
+        ) return
+        tapSchema = schema
+        for (ch in after) {
+            letters.addLast(ch)
+            offX.addLast(0f)
+            offY.addLast(0f)
+        }
+    }
+
     /** 清空（退格/上屏/清空组合）。 */
     @Synchronized
     fun clear() {
+        tapSchema = null
         letters.clear(); offX.clear(); offY.clear()
         // 退格/上屏高频路径：未启用过 native 时绝不去碰（避免 lazy dlopen + 无谓 JNI）
         if (nativeActive) CorrectionNative.clearTaps()
@@ -414,11 +453,11 @@ object CorrectionPriors {
      * 在每次按键处理完、拿到 result.inputText 后调用。
      */
     @Synchronized
-    fun syncWithComposition(inputText: String) {
-        if (!enabled || !nativeActive || !KeyTapLogger.editorAllowsCapture) return
+    fun syncWithComposition(inputText: String, schema: String, ascii: Boolean) {
+        if (!enabled || !nativeActive || !KeyTapLogger.editorAllowsCapture || tapSchema == null) return
         val code = inputText.lowercase()
-        if (code.isEmpty()) {
-            CorrectionNative.clearTaps()
+        if (ascii || tapSchema != schema || code.isEmpty()) {
+            clear()
             lastPush = tr(R.string.s_bianmaweikong_qingkongxianyan)
             return
         }
@@ -428,6 +467,11 @@ object CorrectionPriors {
             return
         }
         val n = code.length
+        // 普通追加按键在解码前已送达。编码未变就不用重复拷贝数组、再次 JNI 传输。
+        if (letters.size == n && letters.withIndex().all { (i, ch) -> ch == code[i] }) {
+            lastPush = tr(R.string.s_yiqiyong)
+            return
+        }
         // 只保留与当前编码等长的尾部：缓冲区必须随组合编码收敛，否则上屏/反查留下的
         // 陈旧按键会一直堆在前面，之后每次 sync 都"尾部对不上"，纠错在整段输入里哑火
         // （真机日志里一次错位后 taps-unaligned 成片出现，就是这个原因）。

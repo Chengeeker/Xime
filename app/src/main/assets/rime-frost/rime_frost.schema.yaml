@@ -78,6 +78,7 @@ engine:
     - lua_translator@*rime_frost_number_translator  # 数字、金额大写
     - lua_translator@*rime_frost_force_gc           # 暴力 GC
     - lua_translator@*rime_frost_calculator    # 计算器
+    - correction_translator
   filters:
     - lua_filter@*rime_frost_is_in_user_dict # 用户词典的词加上一个*
     - lua_filter@*rime_frost_corrector                          # 错音错字提示
@@ -95,6 +96,14 @@ engine:
     - simplifier@traditionalize                     # 简繁切换
     - simplifier@mars                               #火星文
     - uniquifier                                    # 去重
+
+# Xime 在用户开启邻键纠错并传入触点时才产生候选。全拼没有五笔的四码上限。
+correction:
+  enable: true
+  patch_version: 2
+  dead_end_len: 0
+  min_frac_empty: 0.12
+  margin: 1.0
 
 grammar:
   language: zh-moqi  # 这个很小几乎不起作用但是不能不配置，为了让non_collocation_penalty生效（只要有值就行 不过模型不存在日志里会报错）

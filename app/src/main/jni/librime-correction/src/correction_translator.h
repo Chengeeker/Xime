@@ -17,6 +17,7 @@
 #define RIME_CORRECTION_TRANSLATOR_H_
 
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -103,7 +104,7 @@ class CorrectionPriors {
   // 模型路径：channel_path 仅 use_mlp 时需要；freq_path 是插件自带的词频表（WFQ1）
   void SetModelPaths(const std::string& channel_path,
                      const std::string& freq_path = std::string());
-  bool LoadModels();
+  void LoadModels(bool use_mlp);
 
   // 端上自校准的信道宽度（键宽/键高单位）。App 未校准时保持 TSI 实测默认值。
   void SetChannelParams(float sigma_x, float sigma_y);
@@ -117,7 +118,7 @@ class CorrectionPriors {
 
  private:
   mutable std::mutex mutex_;
-  bool enabled_ = false;
+  std::atomic<bool> enabled_{false};
   std::vector<TapInfo> taps_;
   std::string channel_path_;
   std::string freq_path_;

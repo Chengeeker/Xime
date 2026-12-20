@@ -260,7 +260,7 @@ fun KeyboardLayout(
     val useLandscapeSplitKeyboard = isLandscape && landscapeSplitKeyboardEnabled
     val tabletParams = isTablet()
     val gboardStyle = LocalGboardStyle.current
-    QwertyKeyDefaults(isLandscape, letterSizeLevel) {
+    QwertyKeyDefaults(isLandscape, letterSizeLevel, callbacks.currentEditorId) {
         Box(
             modifier = modifier
                 .onGloballyPositioned { coordinates ->
@@ -802,10 +802,13 @@ internal fun visibleQwertyRows(layout: KeyboardRowsLayout, emojiEnabled: Boolean
         row.copy(keys = row.keys.filterNot { it == "emoji" }).takeIf { it.keys.isNotEmpty() }
     }
 
+internal val LocalQwertyEditorId = compositionLocalOf<() -> Long> { { 0L } }
+
 @Composable
 internal fun QwertyKeyDefaults(
     isLandscape: Boolean,
     letterSizeLevel: Int,
+    currentEditorId: () -> Long = { 0L },
     content: @Composable () -> Unit,
 ) {
     val kbKey = KeysConfigHelper.getKeyboardKeyConfig()
@@ -814,6 +817,7 @@ internal fun QwertyKeyDefaults(
     val gboardStyle = LocalGboardStyle.current
     val qwertyCornerRadius = styledKeyRadius(kbKey, "qwerty", tabletParams)
     CompositionLocalProvider(
+        LocalQwertyEditorId provides currentEditorId,
         LocalKeyCornerRadius provides qwertyCornerRadius,
         LocalQwertyLetterScale provides (SettingsPreferences.qwertyLetterSizePercent(letterSizeLevel) / 100f),
         // 键面提示档与主键盘同一规则（退格的「清空」等提示的放大倍率与画法）

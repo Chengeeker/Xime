@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.18.0)
 
 # 邻键误触纠错插件（librime translator + MNN 信道）
-file(GLOB RIME_CORRECTION_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc)
+file(GLOB RIME_CORRECTION_SRC CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/librime-correction/src/*.cc")
 
 add_library(rime-correction-objs OBJECT ${RIME_CORRECTION_SRC})
 if(BUILD_SHARED_LIBS)

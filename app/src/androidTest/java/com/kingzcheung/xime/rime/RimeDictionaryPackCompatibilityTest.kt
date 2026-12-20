@@ -45,16 +45,23 @@ class RimeDictionaryPackCompatibilityTest {
             "rime_frost_mixed_flypy",
         )
         schemaIds.forEach { schemaId ->
-            File(testUserDir, "$schemaId.custom.yaml").writeText(
+            // 首轮全拼保留内置造句和正常排序。只在测试目录设置页长，避免进程级覆盖。
+            File(testUserDir, "build/$schemaId.schema.yaml").delete()
+            val patch = if (schemaId == "rime_frost") {
+                """patch:
+  "menu/page_size": 20
+  "translator/user_dict": xime_correction_fixture
+"""
+            } else {
                 """patch:
   "translator/packs/+":
     - ${packs[0]}
     - ${packs[1]}
   "translator/enable_sentence": false
   "translator/enable_user_dict": false
-""",
-                Charsets.UTF_8,
-            )
+"""
+            }
+            File(testUserDir, "$schemaId.custom.yaml").writeText(patch, Charsets.UTF_8)
         }
         File(testUserDir, "${packs[0]}.dict.yaml").writeText(preview.source().trimEnd() + "\n芙宁娜\tfu ning na\t1000\n")
         writePack(testUserDir, packs[1], "珐露珊邀约任务", "fa lu shan yao yue ren wu")
@@ -75,6 +82,8 @@ class RimeDictionaryPackCompatibilityTest {
             val available = engine.getAvailableSchemas().toSet()
             assertTrue("部署后未找到所有白霜方案", available.containsAll(schemaIds))
             assertTrue("缺失方案不应出现在可用列表", "xime_missing_pack_test" !in available)
+
+            verifyFrostCorrection(engine, testUserDir)
 
             val queries = mapOf(
                 "rime_frost" to listOf(

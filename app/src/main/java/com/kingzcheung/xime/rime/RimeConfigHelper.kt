@@ -39,7 +39,12 @@ object RimeConfigHelper {
 
     private const val ASSETS_RIME_DIR = "rime"
     private const val ASSETS_RIME_FROST_DIR = "rime-frost"
-    internal const val RIME_FROST_BUNDLE_REVISION = "f1bc68b308adcca916c51bcaad25a267876e6efe-cn-en-1-mix-2"
+    internal const val RIME_FROST_BUNDLE_REVISION = "f1bc68b308adcca916c51bcaad25a267876e6efe-cn-en-1-mix-2-corr-1"
+    // 旧备份不包含资源清单。仅识别已发包的原版全拼文件。
+    private val oldFullPinyinHashes = setOf(
+        "d3f6192e3199f75463369603c521dde9c086aa9837f8056df3ffd3cda1cb07f6",
+        "9634a44de69488ac020d8c377368b6e493d572d8bd2e68a94bc4236fbefbebdb",
+    )
     private const val RIME_FROST_ASSET_MANIFEST = "rime_frost_assets.properties"
     private const val BUFFER_SIZE = 8192
     /** 内置 OpenCC 简繁转换数据：随内置方案集放在 assets/rime/opencc。 */
@@ -73,7 +78,9 @@ object RimeConfigHelper {
             val target = safeRimeTarget(rimeDir, relative) ?: throw IOException("Invalid bundled Frost path")
             val sourceHash = assetSha256(context, "$ASSETS_RIME_FROST_DIR/$relative")
             val currentHash = if (target.isFile) fileSha256(target) else null
-            val previousHash = manifest.getProperty(relative)
+            val previousHash = if (relative == "rime_frost.schema.yaml" && currentHash in oldFullPinyinHashes) {
+                currentHash
+            } else manifest.getProperty(relative)
             when (frostAssetSyncAction(previousHash, currentHash, sourceHash)) {
                 FrostAssetSyncAction.COPY -> {
                     if (currentHash != sourceHash) {
@@ -87,6 +94,9 @@ object RimeConfigHelper {
                     Log.i(TAG, "Preserved user-edited Frost resource: $relative")
                 }
             }
+        }
+        for (id in listOf("rime_frost", "rime_frost_double_pinyin_flypy", "rime_frost_mixed_flypy")) {
+            if (manifest.containsKey("$id.schema.yaml")) retireFrostCorrectionPatch(rimeDir, id)
         }
         writeFrostAssetManifest(manifest, manifestFile)
         SettingsPreferences.setRimeFrostAssetsRevision(context, RIME_FROST_BUNDLE_REVISION)
@@ -144,15 +154,53 @@ object RimeConfigHelper {
         return digest.digest().joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
     }
 
+    // 旧安装仅在手动声明过白霜时才有原生托管块。保留用户改过的块和所有块外内容。
+    private fun retireFrostCorrectionPatch(rimeDir: File, id: String) {
+        val file = File(rimeDir, "$id.custom.yaml")
+        if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() > BOM_SCAN_MAX_BYTES) return
+        val bytes = file.readBytes()
+        val text = bytes.toString(Charsets.UTF_8)
+        if (!text.contains("# >>> xime:correction") || !text.toByteArray().contentEquals(bytes)) return
+        val block = """
+              # >>> xime:correction
+              "engine/translators/@before 0": correction_translator
+              "correction/enable": true
+              "correction/mode": append
+              "correction/lambda": 1.0
+              "correction/margin": 1.0
+              "correction/max_candidates": 3
+              "correction/min_code_length": 2
+              "correction/patch_version": 2
+              "correction_translator/dictionary": rime_frost
+              # <<< xime:correction
+        """.trimIndent().prependIndent("  ") + "\n"
+        val start = text.indexOf(block)
+        val header = start - "patch:\n".length
+        if (header < 0 || !text.startsWith("patch:\n", header) ||
+            (header > 0 && text[header - 1] != '\n') || start != text.lastIndexOf(block)
+        ) return
+        val tail = text.substring(start + block.length)
+        // 用户手动接管了翻译器列表时保留原补丁。空 patch 也保留块式，便于继续挂载词库。
+        if (tail.contains("translators") || tail.contains("engine:")) return
+        val next = text.substring(0, start) + tail
+        writeFrostFileAtomically(rimeDir, "$id.schema.yaml", file) { it.write(next.toByteArray()) }
+    }
+
     private fun copyFrostAssetAtomically(context: Context, rimeDir: File, relative: String, target: File) {
+        writeFrostFileAtomically(rimeDir, relative, target) { output ->
+            context.assets.open("$ASSETS_RIME_FROST_DIR/$relative").use { it.copyTo(output, BUFFER_SIZE) }
+        }
+    }
+
+    private fun writeFrostFileAtomically(
+        rimeDir: File, relative: String, target: File, write: (FileOutputStream) -> Unit,
+    ) {
         target.parentFile?.mkdirs()
-        val temp = File(target.parentFile, "${target.name}.frost-tmp")
+        val temp = File.createTempFile(".frost-", ".tmp", target.parentFile)
         try {
-            context.assets.open("$ASSETS_RIME_FROST_DIR/$relative").use { input ->
-                FileOutputStream(temp).use { output ->
-                    input.copyTo(output, BUFFER_SIZE)
-                    output.fd.sync()
-                }
+            FileOutputStream(temp).use { output ->
+                write(output)
+                output.fd.sync()
             }
             invalidateFrostBuild(rimeDir, relative)
             try {
