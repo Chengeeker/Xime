@@ -61,7 +61,7 @@ import kotlinx.coroutines.withContext
 /**
  * 剪贴板设置（设置 → 数据与同步 → 剪贴板）。
  *
- * 页面只保留"需要用户决定/只有此处能看到"的东西：图片采集开关、敏感内容开关、单张上限，
+ * 页面只保留"需要用户决定/只有此处能看到"的东西：图片采集开关、敏感内容保护说明、单张上限，
  * 以及调上限时作为参照的图片占用；**清理不在这里**——剪贴板历史（文字 + 图片 + 残留）
  * 统一在 关于 → 存储空间 → 「剪贴板历史」清理，避免两个入口做同一件事。
  * 其余限制（最长边 / 保留数量 / 总容量）是内置常量，不暴露也不罗列。
@@ -79,9 +79,6 @@ fun ClipboardSettingsContent(
 
     var captureEnabled by remember {
         mutableStateOf(SettingsPreferences.isClipboardImageCaptureEnabled(context))
-    }
-    var sensitiveCaptureEnabled by remember {
-        mutableStateOf(SettingsPreferences.isClipboardSensitiveCaptureEnabled(context))
     }
     var maxMb by remember {
         mutableFloatStateOf(SettingsPreferences.getClipboardImageMaxMb(context).toFloat())
@@ -169,22 +166,21 @@ fun ClipboardSettingsContent(
             SettingsSection(
                 title = tr(R.string.s_minganneirong),
                 content = {
-                    SettingsToggleItem(
-                        icon = Icons.TwoTone.Lock,
-                        title = tr(R.string.s_jilumimadengminganneirong),
-                        subtitle = tr(R.string.s_morenbubaocunmimaguanliqibiaoj_9d5df),
-                        checked = sensitiveCaptureEnabled,
-                        onCheckedChange = { checked ->
-                            sensitiveCaptureEnabled = checked
-                            SettingsPreferences.setClipboardSensitiveCaptureEnabled(context, checked)
-                        }
-                    )
-                    if (sensitiveCaptureEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.TwoTone.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = tr(R.string.s_yikaiqi_minganneironghuibaocun_3f987),
-                            style = MaterialTheme.typography.bodySmall,
+                            text = tr(R.string.clipboard_sensitive_protection),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = settingsSecondaryColor(),
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }

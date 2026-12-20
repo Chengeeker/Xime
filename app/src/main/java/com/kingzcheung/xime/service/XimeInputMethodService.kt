@@ -2277,6 +2277,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     // ── ActionExecutor 实现 ──
 
     override fun performEditorMenuAction(actionId: Int) {
+        if (!EditorInfoClassifier.allowsMenuAction(actionId, passwordEditor, currentInputEditorInfo)) return
         when (actionId) {
             android.R.id.undo, android.R.id.redo -> {
                 // performContextMenuAction 对 undo/redo 支持不一致，改用键盘快捷键：

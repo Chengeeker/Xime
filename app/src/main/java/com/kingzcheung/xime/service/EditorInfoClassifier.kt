@@ -90,6 +90,13 @@ internal object EditorInfoClassifier {
             cls == InputType.TYPE_CLASS_DATETIME
     }
 
+    /** 显示密码时宿主可能把选区作为普通文本复制，丢失敏感标记。 */
+    fun allowsMenuAction(action: Int, passwordEditor: Boolean, info: EditorInfo?): Boolean =
+        when (action) {
+            android.R.id.copy, android.R.id.cut -> !passwordEditor && info != null && !isPasswordEditor(info)
+            else -> true
+        }
+
     /**
      * 密码类输入框：会话开始时强制英文模式（AsciiModeController.applyStartDecision 的
      * 临时决策，不持久化）。仅密码变体；TYPE_NULL（终端）不在其列——终端场景

@@ -10,7 +10,6 @@ import android.content.ContentResolver
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -136,11 +135,7 @@ class ClipboardManager private constructor(private val context: Context) {
             if (clipData != null && clipData.itemCount > 0) {
                 val description = clipData.description
 
-                // 敏感剪贴板（密码等，API 33+ 系统标记）默认不入库，设置页可开
-                if (isSensitiveClip(description) &&
-                    !SettingsPreferences.isClipboardSensitiveCaptureEnabled(context)
-                ) {
-                    Log.d(TAG, "Sensitive clip ignored (setting off)")
+                if (description.isSensitiveForXime()) {
                     clearSelfClipboardImage()
                     return
                 }
@@ -183,20 +178,10 @@ class ClipboardManager private constructor(private val context: Context) {
             } else {
                 Log.w(TAG, "Failed to read clipboard after all retries")
             }
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Cannot read clipboard: missing permission", e)
-        } catch (e: Exception) {
-            Log.e(TAG, "Unexpected error reading clipboard", e)
-        }
-    }
-
-    /** 敏感剪贴板判定（API 33+ 由系统标记 `ClipDescription.EXTRA_IS_SENSITIVE`）。 */
-    private fun isSensitiveClip(description: ClipDescription): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-        return try {
-            description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
-        } catch (e: Exception) {
-            false
+        } catch (_: SecurityException) {
+            Log.w(TAG, "Cannot read clipboard: missing permission")
+        } catch (_: Exception) {
+            Log.e(TAG, "Unexpected error reading clipboard")
         }
     }
 
@@ -784,11 +769,17 @@ class ClipboardManager private constructor(private val context: Context) {
         androidClipboardManager.setPrimaryClip(clip)
     }
 
-    fun getCurrentClipboardText(): String? {
-        val clipData = androidClipboardManager.primaryClip
-        return if (clipData != null && clipData.itemCount > 0) {
-            clipData.getItemAt(0).text?.toString()
-        } else null
+    /** 工具预填、插件与同步共用，不改变系统粘贴行为。 */
+    fun getCurrentClipboardText(): String? = try {
+        androidClipboardManager.primaryClip.shareableText()
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    internal fun hasSensitiveClipboard(): Boolean = try {
+        androidClipboardManager.primaryClipDescription?.isSensitiveForXime() == true
+    } catch (_: RuntimeException) {
+        true
     }
 
     /**

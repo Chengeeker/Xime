@@ -308,7 +308,8 @@ class ClipboardSyncBridge(
             Log.e(TAG, "pull failed", e)
             null
         }
-        if (remote == null) return
+        // 不要覆盖用户可能正准备手动粘贴的密码。
+        if (remote == null || clipboardManager.hasSensitiveClipboard()) return
 
         // 附件（图片）：走独立路径，文本路径完全不受影响
         if (remote.hasData) {
@@ -328,6 +329,7 @@ class ClipboardSyncBridge(
             return
         }
 
+        if (clipboardManager.hasSensitiveClipboard()) return
         Log.d(TAG, "Remote changed, writing to local clipboard")
         lastHash = remoteHash
         selfWritten = remoteHash
@@ -372,6 +374,7 @@ class ClipboardSyncBridge(
             Log.e(TAG, "Failed to import remote image, dedupe state rolled back")
             return
         }
+        if (clipboardManager.hasSensitiveClipboard()) return
         val copied = clipboardManager.copyImageToSystemClipboard(
             imagePath = path,
             label = "xime_clipboard_image",

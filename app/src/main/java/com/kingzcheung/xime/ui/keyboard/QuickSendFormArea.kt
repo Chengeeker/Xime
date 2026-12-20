@@ -76,7 +76,7 @@ fun QuickSendFormArea(
         androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxSize()) {
             AndroidView(
                 factory = { context ->
-                    android.widget.EditText(context).apply {
+                    panelEditText(context).apply {
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
                         setTextColor(textColor.hashCode())
                         setHintTextColor((textColor.copy(alpha = 0.4f)).hashCode())
@@ -114,7 +114,7 @@ fun QuickSendFormArea(
             )
             AndroidView(
                 factory = { context ->
-                    android.widget.EditText(context).apply {
+                    panelEditText(context).apply {
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
                         setTextColor(textColor.hashCode())
                         setHintTextColor((textColor.copy(alpha = 0.4f)).hashCode())

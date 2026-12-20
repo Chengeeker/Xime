@@ -230,6 +230,34 @@ class EditorInfoClassifierTest {
         assertFalse(EditorInfoClassifier.isNumberEditor(editorInfo(InputType.TYPE_CLASS_TEXT)))
     }
 
+    @Test
+    fun `密码框阻止复制剪切但可粘贴与全选`() {
+        val types = listOf(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+        )
+        for (type in types) {
+            val info = editorInfo(type)
+            assertFalse(EditorInfoClassifier.allowsMenuAction(android.R.id.copy, false, info))
+            assertFalse(EditorInfoClassifier.allowsMenuAction(android.R.id.cut, true, info))
+            assertTrue(EditorInfoClassifier.allowsMenuAction(android.R.id.paste, true, info))
+            assertTrue(EditorInfoClassifier.allowsMenuAction(android.R.id.selectAll, true, info))
+        }
+    }
+
+    @Test
+    fun `普通框保留复制剪切并覆盖换框期间状态`() {
+        val normal = editorInfo(InputType.TYPE_CLASS_TEXT)
+        for (action in listOf(android.R.id.copy, android.R.id.cut)) {
+            assertTrue(EditorInfoClassifier.allowsMenuAction(action, false, normal))
+            assertTrue(EditorInfoClassifier.allowsMenuAction(action, false, editorInfo(InputType.TYPE_NULL)))
+            assertFalse(EditorInfoClassifier.allowsMenuAction(action, true, normal))
+            assertFalse(EditorInfoClassifier.allowsMenuAction(action, false, null))
+        }
+    }
+
     // ── isPasswordEditor：ascii 会话决策（密码框强制英文）──
 
     @Test

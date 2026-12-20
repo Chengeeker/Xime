@@ -432,9 +432,7 @@
     <string name="s_fuzhitupianshibaocundaojiantie_6d667">複製圖片時儲存到剪貼簿歷史，可在候選欄與剪貼簿面板中選用</string>
     <string name="s_yiguanbi_zhishoujiwenzi_fuzhit_8bf4d">已關閉：只收集文字，複製圖片不會再進入剪貼簿歷史。</string>
     <string name="s_minganneirong">敏感內容</string>
-    <string name="s_jilumimadengminganneirong">記錄密碼等敏感內容</string>
-    <string name="s_morenbubaocunmimaguanliqibiaoj_9d5df">預設不儲存密碼管理器標記為敏感的剪貼簿（密碼、卡號等）</string>
-    <string name="s_yikaiqi_minganneironghuibaocun_3f987">已開啟：敏感內容會儲存進歷史，啟用剪貼簿同步時也會上傳。</string>
+    <string name="clipboard_sensitive_protection">標記為敏感的內容可透過系統貼上。曦碼不會將它加入記錄、推薦給你、提供給外掛程式或同步到其他裝置。</string>
     <string name="s_tupianshangxian">圖片上限</string>
     <string name="s_danzhangzuidatiji">單張最大體積</string>
     <string name="s_chaoguoshangxiandetupianbuhuib_f2e2d">超過上限的圖片不會被儲存（不壓縮、不改畫質）</string>

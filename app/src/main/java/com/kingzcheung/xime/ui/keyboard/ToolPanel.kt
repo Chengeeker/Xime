@@ -191,7 +191,7 @@ private fun ToolPanelMainInput(
     AndroidView(
         factory = { context ->
             val d = context.resources.displayMetrics.density
-            android.widget.EditText(context).apply {
+            panelEditText(context).apply {
                 background = fieldBackground(context, fieldBg)
                 setTextColor(fieldText.toArgb())
                 setHintTextColor(fieldText.copy(alpha = 0.4f).toArgb())
@@ -325,7 +325,7 @@ private fun PanelTextField(
     AndroidView(
         factory = { context ->
             val d = context.resources.displayMetrics.density
-            android.widget.EditText(context).apply {
+            panelEditText(context).apply {
                 background = fieldBackground(context, fieldBg, 20f)
                 setTextColor(fieldText.toArgb())
                 setHintTextColor(fieldText.copy(alpha = 0.4f).toArgb())
