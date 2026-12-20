@@ -17,6 +17,7 @@
 #include "t9_digit_userdict.h"
 #include <jni.h>
 #include <android/log.h>
+#include "private_input.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -1502,6 +1503,12 @@ extern "C"
         }
     }
 
+    JNIEXPORT void JNICALL
+    Java_com_kingzcheung_xime_rime_RimeEngine_nativeSetPrivateInput(
+            JNIEnv *, jobject, jboolean enabled) {
+        XimePrivateFlag().store(enabled == JNI_TRUE, std::memory_order_relaxed);
+    }
+
     // 运行时切换 verbose 日志（仅 Debug 构建生效，Release 下为空操作）
     JNIEXPORT void JNICALL
     Java_com_kingzcheung_xime_rime_RimeEngine_nativeSetVerboseLogging(
@@ -2838,6 +2845,7 @@ extern "C"
     // 调频文本与拼音由 Kotlin 在 full commit 上屏后传入（Kotlin 上屏路径为唯一真相源）。
     static jboolean T9DictUpdate(JNIEnv *env, jstring text, jstring pinyin, bool memorize)
     {
+        if (XimePrivateInput()) return JNI_FALSE;
         rime::T9Processor *proc = rime::T9ProcessorRequire();
         if (!proc)
         {

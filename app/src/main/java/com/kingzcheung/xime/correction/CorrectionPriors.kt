@@ -67,7 +67,10 @@ object CorrectionPriors {
     /** 每键落点滑动窗口（原始 off，校准前）。 */
     private val ringX = Array(26) { ArrayDeque<Float>(RING_CAP) }
     private val ringY = Array(26) { ArrayDeque<Float>(RING_CAP) }
-    private var ringTotal = 0
+    // 统计当前窗口内的落点，淘汰旧样本后总量不再增长。
+    private val ringTotal get() = retainedTapCount(ringX)
+
+    internal fun retainedTapCount(windows: Array<ArrayDeque<Float>>): Int = windows.sumOf { it.size }
     private var sinceEstimate = 0
     private var lastPersistAt = 0L
 
@@ -194,7 +197,7 @@ object CorrectionPriors {
                 }
             }
             stateActive = n > 0 || !gx.isNaN()
-            FileLogger.i(TAG, "offset state loaded: $n keys, global=($gx,$gy)")
+            FileLogger.i(TAG, "offset state loaded: $n keys")
         } catch (e: Throwable) {
             FileLogger.i(TAG, "offset state unavailable: ${e.message}")
         }
@@ -211,7 +214,6 @@ object CorrectionPriors {
             rx.removeFirst()
             ry.removeFirst()
         }
-        ringTotal++
         if (++sinceEstimate >= ESTIMATE_EVERY) {
             sinceEstimate = 0
             reestimate()
@@ -304,7 +306,6 @@ object CorrectionPriors {
         val sy = robustScale(allY.copyOf(kx))
         scaleX = if (sx in SCALE_MIN..SCALE_MAX) sx else Float.NaN
         scaleY = if (sy in SCALE_MIN..SCALE_MAX) sy else Float.NaN
-        FileLogger.i(TAG, "channel scale: sx=$scaleX sy=$scaleY (n=$kx)")
     }
 
     private fun robustScale(values: FloatArray): Float {
@@ -372,7 +373,7 @@ object CorrectionPriors {
      */
     @Synchronized
     fun onTapLetter(pressedIdx: Int, offXValue: Float?, offYValue: Float?, schema: String) {
-        if (!enabled) return
+        if (!enabled || !nativeActive || !KeyTapLogger.editorAllowsCapture) return
         if (!isCorrectionSchema(schema)) return
         if (pressedIdx !in 0..25) return
         var ox = offXValue ?: Float.NaN
@@ -414,7 +415,7 @@ object CorrectionPriors {
      */
     @Synchronized
     fun syncWithComposition(inputText: String) {
-        if (!enabled) return
+        if (!enabled || !nativeActive || !KeyTapLogger.editorAllowsCapture) return
         val code = inputText.lowercase()
         if (code.isEmpty()) {
             CorrectionNative.clearTaps()
@@ -424,7 +425,6 @@ object CorrectionPriors {
         if (letters.size < code.length) {
             CorrectionNative.clearTaps()
             lastPush = tr(R.string.s_anjianshu_bianma_qingkong, letters.size, code.length)
-            FileLogger.d(TAG, lastPush!!)
             return
         }
         val n = code.length
@@ -440,17 +440,14 @@ object CorrectionPriors {
         val l = ByteArray(n)
         val ox = FloatArray(n)
         val oy = FloatArray(n)
-        val sb = StringBuilder()
         for (i in 0 until n) {
             l[i] = code[i].code.toByte()
             // 字母对不上 = 这个落点不属于当前编码的这一位，按"无几何证据"送（NaN）
             val aligned = i < arr.size && arr[i] == code[i]
             ox[i] = if (aligned) oxa[i] else Float.NaN
             oy[i] = if (aligned) oya[i] else Float.NaN
-            sb.append(if (aligned) String.format("%.2f/%.2f ", ox[i], oy[i]) else "? ")
         }
         CorrectionNative.setTaps(l, ox, oy)
-        lastPush = tr(R.string.s_yituisong_code_off, code, sb)
-        FileLogger.d(TAG, lastPush!!)
+        lastPush = tr(R.string.s_yiqiyong)
     }
 }

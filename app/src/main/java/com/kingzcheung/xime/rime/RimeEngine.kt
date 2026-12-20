@@ -755,6 +755,9 @@ class RimeEngine {
         nativeSetUserConfigBool(key, value)
     }
 
+    /** 仅更新原子标志，切换输入框时不能在主线程等待部署锁。 */
+    internal fun setPrivateInput(enabled: Boolean) = nativeSetPrivateInput(enabled)
+
     /** 运行时切换 JNI verbose 日志（仅 Debug 构建生效，Release 为空操作）。 */
     fun setVerboseLogging(enabled: Boolean) {
         locked {
@@ -814,6 +817,7 @@ class RimeEngine {
     // Native 方法声明
     private external fun nativeInitialize(userDataDir: String, sharedDataDir: String)
     private external fun nativeInstallSignalHandler(userDataDir: String)
+    private external fun nativeSetPrivateInput(enabled: Boolean)
     private external fun nativeSetVerboseLogging(enabled: Boolean)
     private external fun nativeCreateSession(): Boolean
     private external fun nativeHasSession(): Boolean

@@ -375,23 +375,13 @@ CorrectionTranslator::CorrectionTranslator(const Ticket& ticket)
 
 an<Translation> CorrectionTranslator::Query(const string& input,
                                             const Segment& segment) {
-  // 排障插桩：同一输入串只记一次早退原因（防刷屏；定位后移除）
-  static std::string last_skip;
-  auto skip = [&](const std::string& why) -> an<Translation> {
-    const std::string key = input + "|" + why;
-    if (last_skip != key) {
-      last_skip = key;
-      EmitLog("skip input=" + input + " why=" + why);
-    }
-    return nullptr;
-  };
   if (!config_.enable)
-    return skip("disabled");
+    return nullptr;
   if (!segment.HasAnyTagIn(tags()))
-    return skip("tags");
+    return nullptr;
   auto& priors = CorrectionPriors::Instance();
   if (!priors.enabled())
-    return skip("priors-off");
+    return nullptr;
 
   // 只处理纯字母编码（拼音反查/数字/T9 一律跳过）
   std::string code = input;
@@ -399,7 +389,7 @@ an<Translation> CorrectionTranslator::Query(const string& input,
     return nullptr;
   for (char c : code) {
     if (LetterIndex(c) < 0)
-      return skip("non-letter:" + std::string(1, c));
+      return nullptr;
   }
 
   // 词频表是默认路径的必需品；ONNX 信道仅在 use_mlp 时加载
@@ -417,7 +407,7 @@ an<Translation> CorrectionTranslator::Query(const string& input,
 
   std::vector<TapInfo> taps;
   if (!priors.TapsFor(code, &taps))
-    return skip("taps-unaligned");  // 无对齐先验：不猜（宁可不纠，也不误改）
+    return nullptr;  // 无对齐先验：不猜（宁可不纠，也不误改）
 
   const int L = static_cast<int>(code.size());
   auto& neighbors = correction::NeighborTable::Instance();
@@ -549,21 +539,13 @@ an<Translation> CorrectionTranslator::Query(const string& input,
         return 0.0f;
     }
   };
-  const char* dir_name[] = {"S", "H", "V", "D"};
 
   // 2) 触发判定：gain ≥ margin，且落点沿"到该邻键"方向走到位（三档 min_frac_*）
-  struct Probe { float gain; float geo; float proj; int dir; };
   struct Hit {
     float gain;
     std::string code;
-    float geo;
-    float proj;
-    int dir;
   };
   std::vector<Hit> hits;
-  std::string top_code;   // 排障：全量最优候选（无论是否达 margin）
-  Probe top{};
-  top.gain = -1e9f;
   for (size_t k = 1; k < cands.size(); ++k) {
     const std::string& v = cands[k];
     int diff_pos = -1;
@@ -612,44 +594,11 @@ an<Translation> CorrectionTranslator::Query(const string& input,
     // 旧的前缀门（要求 geo>0）已废弃：几何项对"按偏但仍在原键格内"的常态本来就是负值
     // （真机日志里 geo 几乎全负），要求它为正等于在前缀态永久关闭纠错。
     // 前缀态的门现在交给上面的三档 proj 阈值（min_frac_empty/prefix/word）。
-    const int dir = static_cast<int>(correction::DirOf(oi, ni));
-    if (gain > top.gain) {
-      top = Probe{gain, geo_gain, proj, dir};
-      top_code = v;
-    }
     if (gain >= margin_eff)
-      hits.push_back(Hit{gain, v, geo_gain, proj, dir});
+      hits.push_back(Hit{gain, v});
   }
-  if (hits.empty()) {
-    // 排障：全量打分细节（top 候选的方向/投影/几何-语言分项；定位后移除）
-    std::string msg = "miss input=" + code +
-                      " base_lang=" + std::to_string(lookup(code).lang_weight) +
-                      " ncands=" + std::to_string(cands.size());
-    if (dead_end)
-      msg += " dead=1";
-    if (!top_code.empty()) {
-      int dp = -1;
-      for (int i = 0; i < L; ++i) {
-        if (top_code[i] != code[i]) {
-          dp = i;
-          break;
-        }
-      }
-      msg += " top=" + top_code + " gain=" + std::to_string(top.gain) +
-             " top_lang=" + std::to_string(lookup(top_code).lang_weight) +
-             " top_entries=" + std::to_string(lookup(top_code).entries.size()) +
-             " dir=" + dir_name[top.dir] +
-             " proj=" + std::to_string(top.proj) +
-             " geo=" + std::to_string(top.geo);
-      if (dp >= 0) {
-        const float ox = taps[dp].has_offset ? taps[dp].off_x : 0.0f;
-        const float oy = taps[dp].has_offset ? taps[dp].off_y : 0.0f;
-        msg += " off=" + std::to_string(ox) + "/" + std::to_string(oy);
-      }
-    }
-    EmitLog(msg);
+  if (hits.empty())
     return nullptr;
-  }
   std::sort(hits.begin(), hits.end(),
             [](const auto& a, const auto& b) { return a.gain > b.gain; });
 
@@ -691,17 +640,6 @@ an<Translation> CorrectionTranslator::Query(const string& input,
   }
   if (produced == 0)
     return nullptr;
-  {
-    // 带出被接受的修正码/方向/投影，便于用真机日志回归（离线脚本 scripts/log_replay_direction.py）
-    std::string msg = std::string("HIT ") + (dead_end ? "dead " : "") + "input=" + code +
-                      " best=" + hits.front().code +
-                      " gain=" + std::to_string(hits.front().gain) +
-                      " dir=" + dir_name[hits.front().dir] +
-                      " proj=" + std::to_string(hits.front().proj) +
-                      " geo=" + std::to_string(hits.front().geo) +
-                      " produced=" + std::to_string(produced);
-    EmitLog(msg);
-  }
   return translation;
 }
 

@@ -43,6 +43,7 @@ internal fun rememberImeKeyboardCallbacks(
                 service.keyRouter.handleKeyPress(key, isShifted)
             },
             onBeforeT9Input = service::takeOverVoiceInput,
+            currentEditorId = { service.keySessionId },
             onKeyPressDown = { key ->
                 // 删除键按下：开一次删除会话快照（下滑撤回删除用），必须在首次退格
                 // 派发之前（同一主线程回调内同步完成），否则首个被删字符漏记。
@@ -196,7 +197,7 @@ internal fun rememberImeKeyboardCallbacks(
                         service.feedbackManager.performVibration()
                     }
                     service.endVoiceSession()
-                } else if (SettingsPreferences.isSttEnabled(service) && !service.uiState.value.isVoiceMode) {
+                } else if (service.isVoiceInputEnabled() && !service.uiState.value.isVoiceMode) {
                     service.uiState.value = service.uiState.value.copy(
                         isVoiceMode = true,
                         voiceSticky = false,
@@ -219,7 +220,7 @@ internal fun rememberImeKeyboardCallbacks(
                 if (state.isVoiceMode && state.voiceSticky) {
                     // 常驻语音中：点按空格/再次点击工具栏即结束
                     service.endVoiceSession()
-                } else if (SettingsPreferences.isSttEnabled(service) && !state.isVoiceMode) {
+                } else if (service.isVoiceInputEnabled() && !state.isVoiceMode) {
                     // 进入常驻语音：保持正常键盘布局，候选栏显示频谱，空格键轻触结束
                     service.uiState.value = service.uiState.value.copy(
                         isVoiceMode = true,
@@ -335,13 +336,14 @@ internal fun rememberImeKeyboardCallbacks(
                 }
             },
             onT9ReplaceFullPinyin = { pinyin ->
+                val owner = service.keySessionId
                 service.serviceScope.launch(service.keyProcessingDispatcher) {
+                    if (owner != service.keySessionId || service.passwordEditor) return@launch
                     when {
                         pinyin == T9InputController.CLEAR_COMPOSITION_ONLY -> {
                             service.rimeEngine.clearComposition()
                         }
                         pinyin == T9InputController.CLEAR_ALL -> {
-                            service.t9PartialSegments.clear()
                             service.rimeEngine.setInput("")
                             service.rimeEngine.clearComposition()
                         }
@@ -354,7 +356,9 @@ internal fun rememberImeKeyboardCallbacks(
                     }
                     val composition = service.rimeEngine.getComposition()
                     withContext(Dispatchers.Main) {
-                        service.mainHandler.post { service.sessionController.applyComposition(composition) }
+                        if (owner != service.keySessionId || service.passwordEditor) return@withContext
+                        if (pinyin == T9InputController.CLEAR_ALL) service.t9PartialSegments.clear()
+                        service.sessionController.applyComposition(composition)
                     }
                 }
             },
@@ -364,27 +368,27 @@ internal fun rememberImeKeyboardCallbacks(
                 // 原地重写。因此这里只移除累积段，不得回删宿主字符——曾按撤销步数
                 // deleteBeforeCursor，会把本次输入之前已上屏的文字误删。
                 val undone = service.t9PartialSegments.removeLastOrNull()
-                if (undone != null) {
-                    // undo 联动：撤销 right commit 段时回滚用户词典调频。
+                if (undone != null && !service.isSecretEditor()) {
+                    val owner = service.keySessionId
                     service.serviceScope.launch(service.keyProcessingDispatcher) {
-                        service.rimeEngine.t9Forget(undone.text, undone.pinyin)
+                        if (service.canUpdateUserDictionary(owner)) {
+                            service.rimeEngine.t9Forget(undone.text, undone.pinyin)
+                        }
                     }
                 }
             },
             onT9RefreshComposition = { composition, injections ->
-                // composition 由 T9 控制器在 flush 后一次取回并传入，
-                // 避免在此再次 getComposition 造成重复 JNI 往返。
-                service.mainHandler.post {
-                    service.sessionController.applyComposition(composition, emptyList(), injections)
-                }
+                // 控制器已在主线程核对编辑框，不再二次排队。
+                service.sessionController.applyComposition(composition, emptyList(), injections)
             },
             onTCandidateTransform = { result ->
                 // T9 后台线程（t9Dispatcher）调用：同步等插件至多 15ms，主线程零等待
-                service.candidateTransform.transformForT9(result)
+                if (service.isSecretEditor()) null else service.candidateTransform.transformForT9(result)
             },
             onT9SwitchAway = {
+                val owner = service.keySessionId
                 service.keyRouter.postRimeJob {
-                    service.sessionController.commitFirstCandidateAndClearT9()
+                    service.sessionController.commitFirstCandidateAndClearT9(owner)
                 }
             },
             onCommitCandidateBeforeModeChange = {

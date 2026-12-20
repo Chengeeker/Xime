@@ -132,7 +132,9 @@ class RimeDictionaryPackCompatibilityTest {
                 }
             }
             verifyMixedComposition(engine)
+            verifyPrivateLearning(engine, testUserDir)
         } finally {
+            engine.setPrivateInput(false)
             engine.clearComposition()
             if (swappedToTestData) {
                 engine.destroy()
@@ -141,6 +143,50 @@ class RimeDictionaryPackCompatibilityTest {
             }
             testUserDir.deleteRecursively()
         }
+    }
+
+    private fun verifyPrivateLearning(engine: RimeEngine, userDir: File) {
+        val schema = "rime_frost_mixed_flypy"
+        val patch = File(userDir, "$schema.custom.yaml")
+        val original = patch.readText()
+        val disabled = "\"translator/enable_user_dict\": false"
+        check(disabled in original)
+        val dict = "xime_private_fixture"
+        patch.writeText(original.replace(disabled,
+            "\"translator/enable_user_dict\": true\n  \"translator/user_dict\": $dict"))
+        File(userDir, "build/$schema.schema.yaml").delete()
+        assertTrue(engine.deploy(fullCheck = true))
+        assertTrue(engine.ensureSession())
+
+        fun choose(code: String, target: String) {
+            engine.clearComposition()
+            if (engine.getCurrentSchema() != schema) assertTrue(engine.switchSchema(schema))
+            listOf("ascii_mode", "traditionalization", "emoji", "chinese_english").forEach {
+                engine.setOption(it, false)
+            }
+            assertTrue(engine.setInput(code))
+            val index = engine.getAllCandidates(maxCount = 200).indexOfFirst { it.text == target }
+            assertTrue("$code 缺少 $target", index >= 0)
+            assertTrue(engine.selectCandidateByGlobalIndex(index))
+            assertEquals(target, engine.commit())
+            assertTrue(engine.getInput().isEmpty())
+        }
+        fun words() = engine.readUserDictText(dict).lineSequence()
+            .filter { it.isNotBlank() && !it.startsWith("#") }.sorted().toList()
+
+        engine.setPrivateInput(false)
+        choose("nihao", "你好")
+        val before = words()
+        assertTrue("普通输入未写入测试词库", before.any { "你好" in it })
+        engine.setPrivateInput(true)
+        choose("vsgo", "中国")
+        choose("nihc", "你好")
+        assertEquals("私密输入不应添加新词或修改旧词频", before, words())
+        engine.setPrivateInput(false)
+        choose("vsgo", "中国")
+        val after = words()
+        assertTrue("恢复普通输入后应保留旧词且能学习新词",
+            after.any { "你好" in it } && after.any { "中国" in it })
     }
 
     // 两个扩展包均已恢复，当前使用缓存目录内的隔离会话，关闭了用户词典和造句。

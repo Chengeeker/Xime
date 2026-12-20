@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +46,7 @@ class T9InputController(
      *  （阻塞至多 15ms，主线程零等待）；返回带引擎锚点的插件候选注入列表
      *  （text 追加项），引擎结果原样使用（T9 不支持引擎引用替换）。null = 不干预。 */
     private val candidateTransform: ((RimeProcessResult) -> List<com.kingzcheung.xime.service.T9CandidateInjection>?)? = null,
+    private val currentEditorId: () -> Long = { 0L },
 ) {
     companion object {
         private const val TAG = "T9InputController"
@@ -67,7 +69,7 @@ class T9InputController(
     // ── 异步执行模型 ──
     private val t9Dispatcher = Dispatchers.Default.limitedParallelism(1)
     private val t9Scope = CoroutineScope(t9Dispatcher)
-    private var lastT9Job: Job? = null
+    @Volatile private var lastT9Job: Job? = null
 
     /** UI 更新投递目标（后台任务通过 post 派发，不阻塞任务完成）。 */
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -76,15 +78,11 @@ class T9InputController(
      * UI 刷新代际号：每次发起刷新自增。异步 post 到达 Main 时若代际已过期则丢弃，
      * 防止「同步刷新（如右选）→ 旧的异步刷新 post 后执行」把 UI 回退到旧状态。
      */
-    private var uiGeneration = 0
-
-    /** 长按退格合并锁/状态：同一时刻至多一个退格 job，累积请求由 [pendingDeleteCount] 记录。 */
-    private val deleteCoalesceLock = Any()
-    private var deleteJobActive = false
-    private var pendingDeleteCount = 0
+    private val uiGeneration = AtomicLong()
+    private val deleteBatch = T9DeleteBatch()
 
     /**
-     * 最近一次 flush 快照的 input 缓存（@Volatile，后台 fetchAll 写入、主线程读取）。
+     * 最近一次 flush 快照的 input 缓存（仅应用当前编辑框结果时更新）。
      * bufferString/inputBuffer 不再主线程调 [RimeEngine.getInput]（消除主线程 JNI），
      * 且与 preedit/候选/左栏同源于一次 getProcessResult → 保证 UI 元素同帧同步。
      */
@@ -92,9 +90,10 @@ class T9InputController(
     private var cachedInput: String = ""
 
     /** 将 T9 处理任务排入单线程后台队列（FIFO 保序）。 */
-    private fun enqueue(block: suspend CoroutineScope.() -> Unit) {
-        val job = t9Scope.launch { block() }
-        lastT9Job = job
+    private fun enqueue(owner: Long = currentEditorId(), block: suspend (Long) -> Unit) {
+        lastT9Job = t9Scope.launch {
+            if (owner == currentEditorId()) block(owner)
+        }
     }
 
     /**
@@ -146,7 +145,7 @@ class T9InputController(
      */
     fun reset() {
         // 丢弃旧会话尚未执行的刷新 post，避免复位后被旧状态覆盖
-        uiGeneration++
+        uiGeneration.incrementAndGet()
         _selectionHistory = emptyList()
         firstOptions = emptyList()
         leftPanelState = LeftPanelState.IDLE
@@ -163,8 +162,12 @@ class T9InputController(
      * 一次 JNI 拿全量 composition 结果 + 左栏面板/候选，重建左栏状态。
      */
     fun updateCandidates(force: Boolean = false) {
+        updateForEditor(currentEditorId())
+    }
+
+    private fun updateForEditor(owner: Long) {
         val data = fetchAll()
-        applyCandidates(data.result, data.panel, data.options)
+        if (owner == currentEditorId()) applyCandidates(data.result, data.panel, data.options)
     }
 
     /**
@@ -182,13 +185,16 @@ class T9InputController(
      * getComposition）。post 为 fire-and-forget，任务完成不依赖 Main 线程；
      * 携带代际号，过期刷新在 Main 执行时丢弃。
      */
-    private fun refreshOnBackground() {
+    private fun refreshOnBackground(owner: Long) {
+        if (owner != currentEditorId()) return
         val data = fetchAll()
+        if (owner != currentEditorId()) return
         val (finalResult, injections) = transformInjections(data.result)
+        if (owner != currentEditorId()) return
         val composition = finalResult.toComposition()
-        val gen = ++uiGeneration
+        val gen = uiGeneration.incrementAndGet()
         mainHandler.post {
-            if (gen != uiGeneration) return@post
+            if (owner != currentEditorId() || gen != uiGeneration.get()) return@post
             onCompositionRefresh?.invoke(composition, injections)
             applyCandidates(finalResult, data.panel, data.options)
         }
@@ -207,8 +213,6 @@ class T9InputController(
      */
     private fun fetchAll(): T9RefreshData {
         val result = rimeEngine.getProcessResult(true)
-        // 更新主线程可读的 input 快照（与 preedit/候选/左栏同源于本次 flush）
-        cachedInput = result.inputText
         val panel = parseLeftPanelState(result.t9PanelState.ifEmpty { "IDLE;;;;;0" })
         val options = parseSyllableOptions(result.t9SyllableOptions)
         return T9RefreshData(result, panel, options)
@@ -237,6 +241,7 @@ class T9InputController(
         options: List<Pair<String, Int>>,
     ) {
         val rawInput = result.inputText
+        cachedInput = rawInput
 
         if (rawInput.isEmpty() && _committedText != result.committedText) {
             _committedText = result.committedText
@@ -299,21 +304,23 @@ class T9InputController(
 
     fun onDigitPressed(digit: String) {
         val code = digit[0].code
-        enqueue {
+        enqueue { owner ->
             rimeEngine.processKey(code, 0)
             // C++ T9Processor 采用异步 flush 模型：processKey 只标记 pending 动作，
             // 必须调用 FlushRimeInput 才能真正触发 set_input → compose。
             // 全程在后台线程执行，引擎 compose（2-23ms）不阻塞 UI 线程。
+            if (owner != currentEditorId()) return@enqueue
             rimeEngine.t9FlushRimeInput()
-            refreshOnBackground()
+            refreshOnBackground(owner)
         }
     }
 
     fun onChoiceSelected(option: SyllableOption) {
-        enqueue {
+        enqueue { owner ->
             rimeEngine.t9SelectPinyinDirect(option.pinyin, option.digitLength)
+            if (owner != currentEditorId()) return@enqueue
             rimeEngine.t9FlushRimeInput()
-            refreshOnBackground()
+            refreshOnBackground(owner)
         }
     }
 
@@ -332,15 +339,20 @@ class T9InputController(
         candidateText: String? = null,
         candidateTextLength: Int = 0,
     ): Boolean {
+        val owner = currentEditorId()
         awaitT9Queue()
+        if (owner != currentEditorId()) return false
         val isFullCommit = if (candidatePinyin != null) {
             val result = rimeEngine.t9SelectCandidate(candidatePinyin, candidateText, candidateTextLength)
+            if (owner != currentEditorId()) return false
             rimeEngine.t9FlushRimeInput()
             result
         } else {
             false
         }
-        updateFromRime()
+        if (owner != currentEditorId()) return false
+        uiGeneration.incrementAndGet()
+        updateForEditor(owner)
         return isFullCommit
     }
 
@@ -355,42 +367,40 @@ class T9InputController(
      * @param callback 在 Main 线程调用，参数为退格结果。
      */
     fun onDeleted(callback: (DeleteResult) -> Unit) {
-        val shouldLaunch = synchronized(deleteCoalesceLock) {
-            if (deleteJobActive) {
-                pendingDeleteCount++
-                false
-            } else {
-                deleteJobActive = true
-                true
-            }
-        }
-        if (!shouldLaunch) return
-        enqueue {
+        val owner = currentEditorId()
+        if (!deleteBatch.start(owner)) return
+        enqueue(owner) {
             try {
-                processDelete(callback)
+                processDelete(owner, callback)
             } finally {
-                drainPendingDeletes(callback)
+                drainPendingDeletes(owner, callback)
             }
         }
     }
 
     /** 单次退格：processKey → flush → 撤销计数 → 取全量结果 → Main 刷新 + 回调。 */
-    private suspend fun processDelete(callback: (DeleteResult) -> Unit) {
+    private fun processDelete(owner: Long, callback: (DeleteResult) -> Unit) {
+        if (owner != currentEditorId()) return
         val result = rimeEngine.processKey(0xff08, 0)
+        if (owner != currentEditorId()) return
         rimeEngine.t9FlushRimeInput()
+        if (owner != currentEditorId()) return
         val undoneCount = rimeEngine.t9GetAndConsumeUndoneRightCommitCount()
         val data = fetchAll()
+        if (owner != currentEditorId()) return
         val (finalResult, injections) = transformInjections(data.result)
+        if (owner != currentEditorId()) return
         val composition = finalResult.toComposition()
         val deleteResult = if (result) DeleteResult.DELETED else DeleteResult.NOT_CONSUMED
-        val gen = ++uiGeneration
+        val gen = uiGeneration.incrementAndGet()
         mainHandler.post {
-            // 撤销计数与退格结果始终回调；仅当刷新仍是最新代际时应用，
+            if (owner != currentEditorId()) return@post
+            // 同一编辑框内撤销和退格结果始终回调，仅最新批次刷新候选，
             // 避免后续更快的按键刷新被本退格的旧状态覆盖。
             if (undoneCount > 0) {
                 onRightCommitUndone?.invoke(undoneCount)
             }
-            if (gen == uiGeneration) {
+            if (gen == uiGeneration.get()) {
                 onCompositionRefresh?.invoke(composition, injections)
                 applyCandidates(finalResult, data.panel, data.options)
             }
@@ -399,20 +409,10 @@ class T9InputController(
     }
 
     /** 消费长按退格期间累积的额外退格请求（t9Dispatcher 上顺序执行）。 */
-    private suspend fun drainPendingDeletes(callback: (DeleteResult) -> Unit) {
-        while (true) {
-            val shouldDrain = synchronized(deleteCoalesceLock) {
-                if (pendingDeleteCount == 0) {
-                    deleteJobActive = false
-                    false
-                } else {
-                    pendingDeleteCount--
-                    true
-                }
-            }
-            if (!shouldDrain) break
+    private fun drainPendingDeletes(owner: Long, callback: (DeleteResult) -> Unit) {
+        while (owner == currentEditorId() && deleteBatch.takeNext(owner)) {
             try {
-                processDelete(callback)
+                processDelete(owner, callback)
             } catch (t: Throwable) {
                 FileLogger.e(TAG, "onDeleted drain failed", t)
             }
@@ -420,13 +420,13 @@ class T9InputController(
     }
 
     fun forceSendToRime() {
-        enqueue {
+        enqueue { owner ->
             val remaining = rimeEngine.t9GetRemainingDigits()
-            if (remaining.isNotEmpty()) {
+            if (remaining.isNotEmpty() && owner == currentEditorId()) {
                 // Directly set RIME input to remaining digits (bypass processKey/AppendDigit)
                 rimeEngine.setInput(remaining)
             }
-            refreshOnBackground()
+            refreshOnBackground(owner)
         }
     }
 
@@ -442,9 +442,9 @@ class T9InputController(
     }
 
     fun clearRimeAndResend() {
-        enqueue {
+        enqueue { owner ->
             rimeEngine.clearComposition()
-            refreshOnBackground()
+            refreshOnBackground(owner)
         }
     }
 
@@ -455,7 +455,7 @@ class T9InputController(
      */
     fun clearAll() {
         // 丢弃排队的过期刷新 post，避免清空后被旧状态覆盖
-        uiGeneration++
+        uiGeneration.incrementAndGet()
         firstOptions = emptyList()
         leftPanelState = LeftPanelState.IDLE
         selectedOption = null
@@ -470,10 +470,32 @@ class T9InputController(
     fun onEnterCommit() { clearAll() }
 
     fun isSelectedOptionInCurrentCandidates(): Boolean = selectedOption in firstOptions
+}
 
-    private fun updateFromRime() {
-        // 同步刷新（右选路径）：使后台排队的过期刷新失效，避免旧状态 post 后执行覆盖。
-        uiGeneration++
-        updateCandidates()
+/** 每个编辑框的长按退格独立合并。旧任务收尾时不能取走新一批请求。 */
+internal class T9DeleteBatch {
+    private var activeOwner: Long? = null
+    private var pending = 0
+
+    @Synchronized
+    fun start(owner: Long): Boolean {
+        if (activeOwner == owner) {
+            pending++
+            return false
+        }
+        activeOwner = owner
+        pending = 0
+        return true
+    }
+
+    @Synchronized
+    fun takeNext(owner: Long): Boolean {
+        if (activeOwner != owner) return false
+        if (pending == 0) {
+            activeOwner = null
+            return false
+        }
+        pending--
+        return true
     }
 }

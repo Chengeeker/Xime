@@ -12,16 +12,26 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicLong
 
 class PredictionManager(
     private val context: Context,
     private val serviceScope: CoroutineScope,
     private val onPredictionResult: (List<String>) -> Unit,
+    private val allowLearning: () -> Boolean = { true },
 ) {
     companion object {
         private const val TAG = "PredictionManager"
         private const val MAX_CONTEXT_LENGTH = 96
         const val MAX_ASSOCIATION_COUNT = 20
+
+        internal fun nextEnglishPrefix(current: String, text: String, sensitive: Boolean): String =
+            if (sensitive) "" else current + text
+
+        internal fun canApplyEnglishResult(
+            sameEditor: Boolean, sensitive: Boolean, requested: String, pending: String,
+        ): Boolean = sameEditor && !sensitive && requested.isNotEmpty() && requested == pending
 
         /**
          * 联想上下文是否值得推理：最后一个字符必须是文字（汉字/字母）。
@@ -37,6 +47,7 @@ class PredictionManager(
         }
     }
     
+    @Volatile
     private var _lastCommittedText = ""
     val lastCommittedText: String get() = _lastCommittedText
 
@@ -45,10 +56,10 @@ class PredictionManager(
      * 使所有在途的异步预测结果失效。否则长按退格删除时，旧的联想结果会迟到并反复
      * 回填 associationCandidates，候选栏在"显示联想词 ↔ 空"之间闪动（一闪一闪）。
      */
-    private var requestEpoch = 0L
+    private val requestEpoch = AtomicLong()
 
     fun invalidatePendingPredictions() {
-        requestEpoch++
+        requestEpoch.incrementAndGet()
     }
 
     /**
@@ -60,14 +71,18 @@ class PredictionManager(
     private var suppressNextPrediction = false
 
     fun suppressNextPredictionOnce() {
+        if (!allowLearning()) return
         suppressNextPrediction = true
     }
     
     fun appendCommittedText(text: String) {
+        if (!allowLearning()) return
         _lastCommittedText = (_lastCommittedText + text).takeLast(MAX_CONTEXT_LENGTH)
     }
     
     fun clearCommittedText() {
+        invalidatePendingPredictions()
+        suppressNextPrediction = false
         _lastCommittedText = ""
     }
     
@@ -113,6 +128,8 @@ class PredictionManager(
     }
     
     fun getPrediction(contextText: String) {
+        val epoch = requestEpoch.incrementAndGet()
+        if (!allowLearning()) return
         // 单次联想：消费抑制标志——联想上屏引发的本轮推理不执行，回调空结果清空候选栏
         if (suppressNextPrediction) {
             suppressNextPrediction = false
@@ -133,7 +150,6 @@ class PredictionManager(
             return
         }
         
-        val epoch = requestEpoch
         serviceScope.launch {
             try {
                 if (!AssociationManager.isInitialized()) {
@@ -143,7 +159,7 @@ class PredictionManager(
                     if (!initSuccess) {
                         Log.e(TAG, "Failed to initialize AssociationManager")
                         withContext(Dispatchers.Main) {
-                            if (epoch == requestEpoch) {
+                            if (epoch == requestEpoch.get() && allowLearning()) {
                                 onPredictionResult(emptyList())
                             }
                         }
@@ -151,18 +167,19 @@ class PredictionManager(
                     }
                 }
                 
+                if (epoch != requestEpoch.get() || !allowLearning()) return@launch
                 val candidates = AssociationManager.predict(contextText, MAX_ASSOCIATION_COUNT)
 
                 withContext(Dispatchers.Main) {
                     // 代际过期说明上下文已被退格/清空修改，丢弃过期结果避免候选栏闪动
-                    if (epoch == requestEpoch) {
+                    if (epoch == requestEpoch.get() && allowLearning()) {
                         onPredictionResult(candidates.map { it.text })
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Prediction failed", e)
                 withContext(Dispatchers.Main) {
-                    if (epoch == requestEpoch) {
+                    if (epoch == requestEpoch.get() && allowLearning()) {
                         onPredictionResult(emptyList())
                     }
                 }
@@ -171,22 +188,27 @@ class PredictionManager(
     }
     
     fun recordInput(text: String) {
+        if (!allowLearning()) return
         if (SettingsPreferences.isSmartPredictionEnabled(context) && AssociationManager.isInitialized()) {
             AssociationManager.recordInput(text)
         }
     }
     
     fun recordInputPair(lastChar: String, candidate: String) {
+        if (!allowLearning()) return
         if (SettingsPreferences.isSmartPredictionEnabled(context) && AssociationManager.isInitialized()) {
             AssociationManager.recordInput(lastChar + candidate)
         }
     }
     
     suspend fun getEnglishAssociations(text: String, limit: Int = MAX_ASSOCIATION_COUNT): List<String> {
+        if (!allowLearning()) return emptyList()
         return try {
             AssociationService.getAssociations(context, text, true, limit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "English association failed", e)
+            Log.e(TAG, "English association failed")
             emptyList()
         }
     }

@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicLong
  * 隐私约束（v3）：所有文本字段只写可打印 ASCII；上屏原文、候选文字、preedit 与上屏增量
  * 一律不落盘，从结构上保证日志不含汉字。
  *
- * 采集原则：**记录全部原始事件，不预过滤**——错误分型（空间型/拆字型/选错）在离线完成，
+ * 只允许普通输入框采集事件。未绑定、密码、终端和禁学会话均不记录、不校准。
  * 规则可迭代重跑。旧版（无 `e`）行的 `e` 视为 `tap`。
  *
  * 用 `.jsonl` 而非 `.log`：FileLogger 轮转会清理非 `kime_` 前缀的 `*.log`。
@@ -42,6 +42,16 @@ object KeyTapLogger {
     /** 开关（由设置同步，见 XimeApplication / DeveloperScreen）。 */
     @Volatile
     var enabled: Boolean = false
+
+    @Volatile
+    internal var editorAllowsCapture = false
+        private set
+
+    internal fun changeEditor(allowed: Boolean) {
+        editorAllowsCapture = false
+        if (CorrectionPriors.enabled) CorrectionPriors.clear()
+        editorAllowsCapture = allowed
+    }
 
     /** schema（拼音/五笔方案 id）提供者，由输入法服务注入。 */
     @Volatile
@@ -71,6 +81,7 @@ object KeyTapLogger {
         buttonBounds: Rect,
         density: Float,
     ) {
+        if (!editorAllowsCapture) return
         val kb = keyboardBounds
         if (enabled) {
             write("tap", buildJsonObject {
@@ -113,12 +124,13 @@ object KeyTapLogger {
         ascii: Boolean,
         candidateCorrections: List<Boolean>,
     ) {
-        if (!enabled) return
+        if (!editorAllowsCapture || !enabled) return
         write("cmp", compositionPayload(input, committedLength, ascii, candidateCorrections))
     }
 
     /** 记录一次退格（`input` 为退格前输入串，`pendingEnglish` 为英文待上屏文本）。 */
     fun recordDelete(input: String, pendingEnglish: String) {
+        if (!editorAllowsCapture) return
         CorrectionPriors.clear()  // 邻键纠错：退格后按键序列与编码不再对应，先验作废
         if (!enabled) return
         write("del", buildJsonObject {
@@ -129,6 +141,7 @@ object KeyTapLogger {
 
     /** 记录一次上屏。 */
     fun recordCommit(text: String, isPaste: Boolean) {
+        if (!editorAllowsCapture) return
         CorrectionPriors.clear()  // 邻键纠错：上屏后按键序列重新开始
         if (!enabled || text.isEmpty()) return
         write("commit", commitPayload(text.length, isPaste))
@@ -187,7 +200,7 @@ object KeyTapLogger {
         }
     }
 
-    /** 日志文本字段只保留可打印 ASCII，避免任何输入文字落盘。 */
+    /** 仅用于显式开启的普通会话采样，不能代替敏感框拦截。 */
     private fun String.asciiOnly(): String = filter { it.code in 0x20..0x7e }
 
     private fun appendBounded(file: File, line: String) {

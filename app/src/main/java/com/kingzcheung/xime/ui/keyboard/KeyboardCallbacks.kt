@@ -150,4 +150,5 @@ data class KeyboardCallbacks(
      */
     val onHandwritingFinalize: (() -> Unit)? = null,
     val onBeforeT9Input: (() -> Unit)? = null,
+    val currentEditorId: () -> Long = { 0L },
 )

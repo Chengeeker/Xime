@@ -25,6 +25,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         pluginActions: List<CandidateAction> = emptyList(),
         t9PluginInjections: List<T9CandidateInjection> = emptyList(),
     ) {
+        if (service.passwordEditor) return
         val inputText = composition.input
         val codeInInputBox = SettingsPreferences.getInputTextLocation(service) == SettingsPreferences.INPUT_TEXT_INPUT_BOX
         val preeditText = composition.preedit
@@ -66,10 +67,6 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
                 inputText.isEmpty() -> ""
                 else -> service.candidateState.value.preeditText
             }
-            FileLogger.d(
-                XimeInputMethodService.TAG,
-                "T9 display: enginePreedit='$preeditText' rawPreedit='$rawPreedit' input='$inputText' partials=${service.t9PartialSegments.size}"
-            )
             // preedit 转换由 C++ t9_filter 完成，Kotlin 侧直接使用引擎输出的 preedit
             val display = buildT9DisplayState(
                 service.t9PartialSegments.map { it.text }, rawPreedit, inputText, t9FilteredTexts, t9FilteredComments
@@ -124,7 +121,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
             candidates = displayCandidates,
             candidateComments = displayComments,
             isComposing = isComposing,
-            associationCandidates = if ((isAsciiMode || !service.isChineseMode) && pendingEnglish.isEmpty()) emptyList() else service.candidateState.value.associationCandidates,
+            associationCandidates = if (service.isSecretEditor() || ((isAsciiMode || !service.isChineseMode) && pendingEnglish.isEmpty())) emptyList() else service.candidateState.value.associationCandidates,
             isShowingRecentClipboard = false,
             hasNextPage = hasNextPage,
             hasPrevPage = hasPrevPage,
@@ -140,19 +137,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         // composing 快照 → 插件（input_changed 事件；T9 与候选栏同源显示态）
         service.pluginEvents.dispatchInputChanged(if (isT9Schema) displayText else inputText)
 
-        if (pendingEnglish.isNotEmpty() && !service.isSecretEditor() && service.supportsEnglishCandidateReplace()) {
-            service.serviceScope.launch {
-                val candidates = service.predictionManager.getEnglishAssociations(pendingEnglish, PredictionManager.MAX_ASSOCIATION_COUNT)
-                withContext(Dispatchers.Main) {
-                    val current = service.candidateState.value
-                    // 在途联想过期校验：pendingEnglish 已变/已清（如点击候选栏"清空"）→
-                    // 丢弃迟到回填，防止"清了又冒出来"与旧联想覆盖新联想的竞态
-                    if (current.pendingEnglishText == pendingEnglish) {
-                        service.candidateState.value = current.copy(associationCandidates = candidates)
-                    }
-                }
-            }
-        }
+        service.requestEnglishAssociations(pendingEnglish)
 
         if (codeInInputBox && !service.uiState.value.toolPanelInputFocused) {
             val ic = service.currentInputConnection
@@ -261,6 +246,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         result: com.kingzcheung.xime.rime.RimeProcessResult,
         pluginActions: List<CandidateAction> = emptyList(),
     ) {
+        if (service.passwordEditor) return
         val isAsciiMode = result.isAsciiMode
         val candidatesWithComments = result.candidates
 
@@ -326,7 +312,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
             candidates = displayCandidates,
             candidateComments = displayComments,
             isComposing = isComposing,
-            associationCandidates = if ((isAsciiMode || !service.isChineseMode) && pendingEnglish.isEmpty()) emptyList() else service.candidateState.value.associationCandidates,
+            associationCandidates = if (service.isSecretEditor() || ((isAsciiMode || !service.isChineseMode) && pendingEnglish.isEmpty())) emptyList() else service.candidateState.value.associationCandidates,
             isShowingRecentClipboard = false,
             hasNextPage = result.hasNextPage,
             hasPrevPage = result.hasPrevPage,
@@ -342,18 +328,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         // composing 快照 → 插件（input_changed 事件；空编码表示本轮输入结束）
         service.pluginEvents.dispatchInputChanged(if (isT9Schema) displayText else result.inputText)
 
-        if (pendingEnglish.isNotEmpty() && !service.isSecretEditor() && service.supportsEnglishCandidateReplace()) {
-            service.serviceScope.launch {
-                val candidates = service.predictionManager.getEnglishAssociations(pendingEnglish, PredictionManager.MAX_ASSOCIATION_COUNT)
-                withContext(Dispatchers.Main) {
-                    val current = service.candidateState.value
-                    // 在途联想过期校验：pendingEnglish 已变/已清 → 丢弃迟到回填
-                    if (current.pendingEnglishText == pendingEnglish) {
-                        service.candidateState.value = current.copy(associationCandidates = candidates)
-                    }
-                }
-            }
-        }
+        service.requestEnglishAssociations(pendingEnglish)
 
         if (SettingsPreferences.getInputTextLocation(service) == SettingsPreferences.INPUT_TEXT_INPUT_BOX) {
             val ic = service.currentInputConnection
@@ -507,7 +482,9 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
      * T9 键盘切换离开时：提交右侧候选词列表首位候选词并清理 T9 和 Rime 状态。
      * 运行在 keyProcessingDispatcher 线程。
      */
-    internal suspend fun commitFirstCandidateAndClearT9() {
+    internal suspend fun commitFirstCandidateAndClearT9(owner: Long) {
+        fun current() = owner == service.keySessionId && !service.passwordEditor
+        if (!current()) return
         val isT9 = isT9Schema(service.uiState.value.currentSchemaId)
         if (!isT9) return
 
@@ -515,19 +492,21 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         val candidates = candState.candidates
 
         if (candidates.isNotEmpty()) {
-            if (service.rimeEngine.selectCandidate(0)) {
+            if (service.rimeEngine.selectCandidate(0) && current()) {
                 val committedText = service.rimeEngine.commit()
                 if (committedText.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
-                        service.commitText(committedText)
+                        if (current()) service.commitText(committedText)
                     }
                 }
             }
         }
 
+        if (!current()) return
         service.rimeEngine.clearComposition()
 
         withContext(Dispatchers.Main) {
+            if (!current()) return@withContext
             service.keyboardCallbacks?.onT9ReplaceFullPinyin?.invoke(T9InputController.CLEAR_ALL)
             service.uiState.value = service.uiState.value.copy(
                 t9ResetSignal = service.uiState.value.t9ResetSignal + 1,

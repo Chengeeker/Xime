@@ -77,4 +77,45 @@ class KeyTapLoggerTest {
         assertTrue(json.contains("\"in\":\"hao\""))
         assertTrue(json.contains("\"s\":\"\""))
     }
+
+    @Test
+    fun 重复落在同一个键上只统计保留的样本() {
+        val windows = Array(26) { java.util.ArrayDeque<Float>() }
+        repeat(10_000) {
+            windows[0].addLast(0.4f)
+            if (windows[0].size > 256) windows[0].removeFirst()
+        }
+        windows[1].addLast(-0.2f)
+        assertEquals(257, CorrectionPriors.retainedTapCount(windows))
+    }
+
+    @Test
+    fun 采样已开启时私密输入从首次触摸就跳过所有事件() {
+        val oldEnabled = KeyTapLogger.enabled
+        val oldPermission = KeyTapLogger.editorAllowsCapture
+        val oldProvider = KeyTapLogger.schemaProvider
+        val fileField = KeyTapLogger::class.java.getDeclaredField("logFile").apply { isAccessible = true }
+        val oldFile = fileField.get(KeyTapLogger)
+        var sent = 0
+        try {
+            KeyTapLogger.enabled = true
+            KeyTapLogger.schemaProvider = { sent++; "test" }
+            // 只需非空句柄。拒绝时不得调用 schemaProvider，更不应向执行器提交任务。
+            fileField.set(KeyTapLogger, java.io.File("."))
+            KeyTapLogger.changeEditor(false)
+            KeyTapLogger.recordTap("a", 0f, 0f, androidx.compose.ui.geometry.Rect.Zero, 1f)
+            KeyTapLogger.recordComposition("a", 1, true, emptyList())
+            KeyTapLogger.recordDelete("a", "b")
+            KeyTapLogger.recordCommit("a", false)
+            assertEquals(0, sent)
+            assertFalse(KeyTapLogger.editorAllowsCapture)
+            KeyTapLogger.changeEditor(true)
+            assertTrue(KeyTapLogger.editorAllowsCapture)
+        } finally {
+            KeyTapLogger.enabled = oldEnabled
+            KeyTapLogger.schemaProvider = oldProvider
+            fileField.set(KeyTapLogger, oldFile)
+            KeyTapLogger.changeEditor(oldPermission)
+        }
+    }
 }

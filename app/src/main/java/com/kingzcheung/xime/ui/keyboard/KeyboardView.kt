@@ -168,6 +168,7 @@ fun KeyboardView(
             },
             onRightCommitUndone = callbacks.onT9RightCommitUndone,
             candidateTransform = callbacks.onTCandidateTransform,
+            currentEditorId = callbacks.currentEditorId,
         )
     }
 

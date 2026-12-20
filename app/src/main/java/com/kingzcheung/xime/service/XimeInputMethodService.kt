@@ -367,7 +367,16 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     @Volatile
     private var editorRestricted: Boolean = false
     /** 秘密输入框（密码/TYPE_NULL）：英文联想与回删替换的统一禁用线 */
-    private var editorSecret: Boolean = false
+    @Volatile
+    private var editorSecret: Boolean = true
+    @Volatile
+    internal var passwordEditor = false
+        private set
+    // 普通 restartInput 会更新 inputSessionId，正在排队的按键仍属于原编辑框。
+    @Volatile
+    internal var keySessionId = 0L
+        private set
+    private var englishSuggestionJob: Job? = null
 
     internal var isTrackingVoiceButtons = false
     internal var voiceRecordingStarted = false
@@ -483,10 +492,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     internal val predictionManager = PredictionManager(
         context = this,
         serviceScope = serviceScope,
+        allowLearning = { !isSecretEditor() },
         onPredictionResult = { candidates ->
-            candidateState.value = candidateState.value.copy(
-                associationCandidates = candidates
-            )
+            if (!isSecretEditor() && candidateState.value.pendingEnglishText.isEmpty()) {
+                candidateState.value = candidateState.value.copy(associationCandidates = candidates)
+            }
         },
     )
     
@@ -577,6 +587,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         InlineSuggestionManager(this)
     } else null
     
+    internal fun isVoiceInputEnabled(info: EditorInfo? = currentInputEditorInfo): Boolean =
+        info != null && !passwordEditor && !EditorInfoClassifier.isPasswordEditor(info) &&
+            SettingsPreferences.isSttEnabled(this)
+
     private fun loadDarkModePreference() {
         idlePunctuationEnabled.value = SettingsPreferences.isIdlePunctuationEnabled(this)
         val isLandscape = resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
@@ -593,9 +607,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             cappedKbH,
             SettingsPreferences.getKeyboardBottomPaddingDp(this),
         )
-        val navBarDp = tryGetNavBarHeightDp(this, window.window)
+        val imeWindow = window?.window
+        val navBarDp = tryGetNavBarHeightDp(this, imeWindow)
         val minY = if (isFloatingMode) navBarDp else 0
-        val effectiveH = if (isFloatingMode) screenH - tryGetStatusBarHeightDp(this, window.window) else screenH
+        val effectiveH = if (isFloatingMode) screenH - tryGetStatusBarHeightDp(this, imeWindow) else screenH
         val maxY = maxOf(minY, effectiveH - cardH - 20)
         val clampedX = loadedX.coerceIn(-halfMargin, halfMargin)
         val clampedY = loadedY.coerceIn(minY, maxY)
@@ -610,7 +625,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             themeId = SettingsPreferences.getKeyboardTheme(this),
             keycaps = SettingsPreferences.getKeycaps(this),
             glassStrength = SettingsPreferences.getGlassStrength(this),
-            isSttEnabled = SettingsPreferences.isSttEnabled(this@XimeInputMethodService),
+            isSttEnabled = isVoiceInputEnabled(),
             keyboardHeightDp = SettingsPreferences.getKeyboardHeightDp(this, isLandscape),
             keyboardBottomPaddingDp = SettingsPreferences.getKeyboardBottomPaddingDp(this),
             keyboardFlushBottom = SettingsPreferences.isKeyboardFlushBottom(this),
@@ -651,7 +666,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     applyWindowBackground()
                 }
                 "stt_enabled" -> {
-                    val sttEnabled = SettingsPreferences.isSttEnabled(this@XimeInputMethodService)
+                    val sttEnabled = isVoiceInputEnabled()
                     uiState.value = uiState.value.copy(isSttEnabled = sttEnabled)
                     // 关闭开关时结束进行中的语音会话
                     if (!sttEnabled && (uiState.value.isVoiceMode || voiceRecordingStarted)) {
@@ -1283,10 +1298,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 hasPrevPage = false
             )
         }
-        toolPanelSelection = readCurrentSelection()
+        val privateEditor = isSecretEditor()
+        toolPanelSelection = if (privateEditor) null else readCurrentSelection()
         // 每次打开都是新会话：清空用户编辑标记，允许宿主回填一次 prefill
         ToolPanelEditTextHolder.userEdited = false
-        val contextText = collectToolPanelContext()
+        val contextText = if (privateEditor) "" else collectToolPanelContext()
         val pluginName = ExtensionManager.getAllInstalledPlugins()
             .firstOrNull { it.id == pluginId }?.name ?: pluginId
         val display = ExtensionManager.getAllInstalledPlugins()
@@ -2312,7 +2328,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         }
         // Caps Lock 的 meta state 由系统自动维护，与 Shift 同效（物理键盘大小写切换）
         val isShifted = e.isShiftPressed || e.isCapsLockOn
-        if (hasHardwareKeyboard && candidateState.value.candidates.isNotEmpty()) {
+        if (!passwordEditor && hasHardwareKeyboard && candidateState.value.candidates.isNotEmpty()) {
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
                     if (keyboardViewModel.candidatePageExpanded.value) {
@@ -2358,7 +2374,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val key = keyCodeToKey(keyCode, isShifted)
         if (key != null) {
             // 硬件 Shift+符号：keyCodeToKey 不转换 Shift，系统 keyCharacterMap 已被消费，在此补转换
-            val effKey = if (isShifted) (shiftedSymbol(key, !uiState.value.isAsciiMode) ?: key) else key
+            val effKey = if (isShifted) (shiftedSymbol(key, !passwordEditor && !uiState.value.isAsciiMode) ?: key) else key
             keyRouter.handleKeyPress(effKey, isShifted)
             return true
         }
@@ -2461,13 +2477,33 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     // ── 原有方法 ──
 
     
+    private fun clearSessionHistory(newEditor: Boolean = true) {
+        if (newEditor) synchronized(deleteCoalesceLock) {
+            keySessionId++
+            pendingDeleteCount = 0
+            deleteJobActive = false
+        }
+        englishSuggestionJob?.cancel()
+        englishSuggestionJob = null
+        predictionManager.clearCommittedText()
+        // 同一普通编辑框可能在每次删字后 restartInput，保留撤回快照和落点校验。
+        if (!newEditor && !isSecretEditor()) return
+        lastClearedText = ""
+        lastUndoAnchorText = null
+        deleteSessionActive = false
+        deleteSessionBeforeText = ""
+        deleteSessionBeforeCode = ""
+    }
+
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        KeyTapLogger.changeEditor(false)
         com.kingzcheung.xime.settings.DictionaryPackManager.setInputActive(true)
         super.onStartInput(attribute, restarting)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         loadDarkModePreference()
 
         // 敏感输入框（密码等）判定 + composing 去重标志重置（详见 PluginEventDispatcher）
+        val wasSensitive = isSecretEditor()
         pluginEvents.onStartInput(attribute)
 
         // 受限输入框判定（密码/终端/NO_SUGGESTIONS）：供英文联想等补全功能短路
@@ -2476,17 +2512,33 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             attribute?.inputType, editorRestricted, pluginEvents.isCurrentEditorSensitive,
         )
         // 秘密输入框判定（密码/终端，不含 NO_SUGGESTIONS）：英文联想/回删替换的禁用线
-        editorSecret = EditorInfoClassifier.isSecretEditor(attribute)
-        if (!restarting || editorSecret) discardVoiceSession()
+        val wasPassword = passwordEditor
+        passwordEditor = EditorInfoClassifier.isPasswordEditor(attribute)
+        editorSecret = attribute == null || EditorInfoClassifier.isSecretEditor(attribute)
+        val newEditor = !restarting || wasSensitive != isSecretEditor() || wasPassword != passwordEditor
+        clearSessionHistory(newEditor)
+        if (isSecretEditor()) {
+            rimeEngine.setPrivateInput(true)
+        } else if (newEditor) {
+            // 等旧会话的引擎操作结束，再在主线程复核当前编辑框。
+            keyRouter.postRimeJob {
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isSecretEditor()) rimeEngine.setPrivateInput(false)
+                }
+            }
+        }
+        if (newEditor && uiState.value.toolPanelVisible) closeToolPanel()
+        if (!isSecretEditor()) KeyTapLogger.changeEditor(true)
+        if (passwordEditor || wasPassword) calculatorEngine.clear()
+        if (newEditor || editorSecret) discardVoiceSession()
 
         // 输入 target 变化：旧编辑框的 composing 区域不再可达，复位标记。
         // 防御 stale 标记导致 endComposingInputBox 对新编辑框执行 setComposingText("")
         // （无 composing 时会在光标处插入空串，选中文字时等于删除选区）。
-        if (!restarting) {
+        if (!restarting || wasPassword != passwordEditor) {
             inputBoxComposingActive = false
         }
 
-        predictionManager.clearCommittedText()
         selfWriteCaret.reset()
         // 新输入会话清空 partial commit 累积：外部 UI（如设置页输入框"清除"按钮仅清 Compose
         // state）会触发 restartInput → 此处重建 T9，若残留累积会被 buildT9DisplayState 拼进
@@ -2497,7 +2549,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 跨进程同步文件日志开关（开关在主进程设置页切换）。
         // 同步到 native：控制 rime JNI 的按键/候选 logcat 日志（tag XimeRime），
         // postRimeJob 在 key-processing 线程执行，避免主线程等 rimeLock。
-        val verboseLogging = SettingsPreferences.isVerboseLoggingEnabled(this)
+        val verboseLogging = !isSecretEditor() && SettingsPreferences.isVerboseLoggingEnabled(this)
         FileLogger.setVerboseLoggingEnabled(verboseLogging)
         keyRouter.postRimeJob { rimeEngine.setVerboseLogging(verboseLogging) }
         
@@ -2585,14 +2637,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         uiState.value = uiState.value.copy(
             inputSessionId = System.nanoTime(),
             isInputSessionRestarting = restarting,
-            isSttEnabled = SettingsPreferences.isSttEnabled(this@XimeInputMethodService),
+            isSttEnabled = isVoiceInputEnabled(attribute),
         )
 
         // 重置键盘布局到初始状态，避免切换应用后仍残留之前的布局（如英文、数字、符号）。
         // 必须携带当前 schemaId，否则 T9/笔画等专用布局会被错误重置为默认全键盘。
         // restarting=true 表示同一输入会话内的状态刷新（应用 restartInput），此时不应
         // 重置布局，否则数字/符号面板会在输入中被切回全键盘。
-        if (RimeEngine.isInitialized() && !restarting) {
+        if ((passwordEditor || RimeEngine.isInitialized()) && (!restarting || wasPassword != passwordEditor)) {
             // ascii 确定性决策：默认中文（英文态不跨收起存活），密码框临时英文。
             // 不读引擎当前值——上次会话收起时的落点不再决定本次初始状态
             val startAscii = asciiModeController.applyStartDecision(attribute)
@@ -2616,10 +2668,16 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         }
 
         // 先重置候选状态到初始值，避免前一 session 的残留状态影响新输入
-        candidateState.value = CandidateState()
+        candidateState.value = CandidateState(englishReplaceSupported = !isSecretEditor())
 
-        // 获取最近30秒的剪切板内容
+        // 密码框仍可手动打开剪贴板，不自动显示最近内容或用数字键选中。
+        clipboardCollectorJob?.cancel()
         ensureClipboardManagerInitialized()
+        if (isSecretEditor()) {
+            recentClipboardItemsState.value = emptyList()
+            attribute?.let { updateEnterKeyText(it) }
+            return
+        }
         try {
             recentClipboardItemsState.value = clipboardManager.getRecentItems(30)
             // 将最近剪切板内容显示在候选栏
@@ -2633,7 +2691,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         }
 
         // 监听clipboardItems变化，更新候选栏
-        clipboardCollectorJob?.cancel()
         clipboardCollectorJob = serviceScope.launch {
             clipboardManager.clipboardItems.collect { _ ->
                 val items = clipboardManager.getRecentItems(30)
@@ -2668,6 +2725,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        if (!isSecretEditor() && !KeyTapLogger.editorAllowsCapture) KeyTapLogger.changeEditor(true)
         glassInputVisible.value = true
         info?.let { updateEnterKeyText(it) }
         hasHardwareKeyboard = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this) &&
@@ -2941,6 +2999,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onFinishInput() {
         punctuationEditor.value = false
+        KeyTapLogger.changeEditor(false)
+        editorSecret = true
+        rimeEngine.setPrivateInput(true)
         super.onFinishInput()
         inlineSuggestionManager?.clear()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -3003,6 +3064,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
     
     private fun clearInputState() {
+        KeyTapLogger.changeEditor(false)
+        clearSessionHistory()
         closeToolPanel()
         // 输入会话结束：关闭残留的面板页面（表情/符号等 overlay），
         // 避免下次键盘弹出时在候选栏上方渲染上次的面板背景
@@ -3069,7 +3132,27 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         inputBoxComposingActive = false
     }
 
-    internal fun isSecretEditor(): Boolean = editorSecret
+    internal fun isSecretEditor(): Boolean = editorSecret || pluginEvents.isCurrentEditorSensitive
+
+    internal fun canUpdateUserDictionary(owner: Long): Boolean =
+        owner == keySessionId && !isSecretEditor()
+
+    /** 普通输入、退格和刷新共用。换框后即使前缀相同也丢弃旧请求。 */
+    internal fun requestEnglishAssociations(prefix: String) {
+        englishSuggestionJob?.cancel()
+        if (prefix.isEmpty() || isSecretEditor() || !candidateState.value.englishReplaceSupported) return
+        val owner = uiState.value.inputSessionId
+        englishSuggestionJob = serviceScope.launch {
+            val matches = predictionManager.getEnglishAssociations(prefix)
+            val current = candidateState.value
+            if (isActive && PredictionManager.canApplyEnglishResult(
+                    owner == uiState.value.inputSessionId, isSecretEditor(), prefix, current.pendingEnglishText
+                )
+            ) {
+                candidateState.value = current.copy(associationCandidates = matches)
+            }
+        }
+    }
 
     /**
      * 当前宿主是否支持英文候选的"回删替换"机制。
@@ -3079,11 +3162,16 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 此类宿主直接不提供英文联想候选。
      */
     internal fun supportsEnglishCandidateReplace(): Boolean {
+        if (isSecretEditor()) return false
         val ic = currentInputConnection ?: return false
         return runCatching { ic.getTextBeforeCursor(1, 0) != null }.getOrDefault(false)
     }
 
     override fun onDestroy() {
+        editorSecret = true
+        rimeEngine.setPrivateInput(true)
+        KeyTapLogger.changeEditor(false)
+        KeyTapLogger.schemaProvider = null
         com.kingzcheung.xime.settings.DictionaryPackManager.setInputActive(false)
         glassWindow.release()
         super.onDestroy()
@@ -3309,13 +3397,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         commitTextSilently(text, isPaste)
         // 空串上屏不改变上下文，跳过本轮推理。空格/标点/数字仍要进入：预测入口会判定
         // 上下文无效并清空候选栏（见 PredictionManager.isValidPredictionContext）。
-        if (isChineseMode && text.isNotEmpty()) {
-            mainHandler.post {
-                if (!uiState.value.isAsciiMode) {
-                    getPredictionFromPlugin(predictionContext())
-                }
-            }
-        }
+        if (text.isNotEmpty() && !isSecretEditor()) schedulePrediction()
     }
 
     /**
@@ -3327,7 +3409,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      */
     private fun predictionContext(): String {
         var fromField = false
-        val context = if (!editorSecret) {
+        val context = if (!isSecretEditor()) {
             val before = runCatching {
                 currentInputConnection?.getTextBeforeCursor(PREDICTION_CONTEXT_CHARS, 0)?.toString()
             }.getOrNull()
@@ -3407,7 +3489,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         }
         // 上屏会让光标前进 text.length，属自身写入
         selfWriteCaret.noteWrite(text.length, android.os.SystemClock.uptimeMillis())
+        val owner = keySessionId
+        val privateInput = isSecretEditor()
         currentInputConnection?.commitText(text, 1)
+        if (privateInput || owner != keySessionId || isSecretEditor()) return
 
         // text_committed 事件：真实上屏才累计/投递（内部编辑器分支已在上方 return；
         // 敏感输入框（密码）不计不投；粘贴性质上屏带 is_paste 标记，见 commitPastedText；
@@ -3424,10 +3509,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 手写活动区固化后触发一轮联想推理（基于已上屏文本）。
      * 空格/标点上屏走全量 commitText 自带推理，无需调用此方法。
      */
-    internal fun finalizeHandwritingPrediction() {
-        if (!isChineseMode) return
+    internal fun finalizeHandwritingPrediction() = schedulePrediction()
+
+    private fun schedulePrediction() {
+        if (!isChineseMode || isSecretEditor()) return
+        val owner = uiState.value.inputSessionId
+        val editor = keySessionId
         mainHandler.post {
-            if (!uiState.value.isAsciiMode) {
+            if (owner == uiState.value.inputSessionId && editor == keySessionId && !isSecretEditor() && !uiState.value.isAsciiMode) {
                 getPredictionFromPlugin(predictionContext())
             }
         }
@@ -3452,10 +3541,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 会话进行中重复调用为空操作——长按连删只在按下时快照一次。
      */
     internal fun beginDeleteSession() {
+        if (isSecretEditor()) return
         // 会话快照读写 InputConnection 与 Compose 状态，必须在主线程（dispatchKey
         // 等入口可能来自后台线程，这里兜底切主线程）。
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { beginDeleteSession() }
+            val owner = keySessionId
+            mainHandler.post { if (owner == keySessionId) beginDeleteSession() }
             return
         }
         if (deleteSessionActive) return
@@ -3474,8 +3565,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 就在输入框内，已包含在前缀差里，再拼会重复插入。
      */
     internal fun finishDeleteSession() {
+        if (isSecretEditor()) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { finishDeleteSession() }
+            val owner = keySessionId
+            mainHandler.post { if (owner == keySessionId) finishDeleteSession() }
             return
         }
         if (!deleteSessionActive) return

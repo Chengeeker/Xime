@@ -39,20 +39,23 @@ internal class AsciiModeController(private val service: XimeInputMethodService) 
      * 切换引擎 ascii 模式（toggle 语义），完成后权威同步 uiState 与键盘布局。
      * 由 ImeKeyRouter 在 key-processing 线程调用：toggleAsciiMode 阻塞等待 rimeLock
      * （部署/维护持锁时排队，完成后自动切换），不静默失败、不阻塞主线程。
-     * 返回 false 仅表示引擎不可用（session 创建失败）。
+     * 密码框、已过期会话或引擎不可用时不切换。
      */
     internal suspend fun switchAscii(reason: Reason): Boolean {
+        if (service.passwordEditor) return false
+        val owner = service.keySessionId
         val candState = service.candidateState.value
         val pendingEnglish = candState.pendingEnglishText
         FileLogger.i(
             XimeInputMethodService.TAG,
-            "switchAscii[$reason]: start, pendingEnglish='${if (pendingEnglish.isEmpty()) "-" else pendingEnglish}', " +
+            "switchAscii[$reason]: start, " +
                 "isComposing=${candState.isComposing}, candidates=${candState.candidates.size}"
         )
         if (pendingEnglish.isNotEmpty()) {
             // 英文直接上屏模式：编码字符已逐字落盘，切模式只需结束本轮输入（清状态），
             // 不可再 commitText 否则会重复输出整个词。
             withContext(Dispatchers.Main) {
+                if (owner != service.keySessionId) return@withContext
                 service.candidateState.value = service.candidateState.value.copy(
                     pendingEnglishText = "",
                     associationCandidates = emptyList()
@@ -60,17 +63,18 @@ internal class AsciiModeController(private val service: XimeInputMethodService) 
             }
         } else if (candState.isComposing) {
             if (candState.candidates.isNotEmpty()) {
-                service.keyRouter.selectCandidateAsync(0)
+                service.keyRouter.selectCandidateAsync(0, owner)
             } else {
                 val input = candState.inputText
                 if (input.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
-                        service.commitText(input)
+                        if (owner == service.keySessionId) service.commitText(input)
                     }
                     service.rimeEngine.clearComposition()
                 }
             }
         }
+        if (owner != service.keySessionId || service.passwordEditor) return false
         val t0 = System.nanoTime()
         if (!service.rimeEngine.toggleAsciiMode()) {
             FileLogger.e(XimeInputMethodService.TAG, "switchAscii[$reason]: toggleAsciiMode FAILED (engine unavailable)")
@@ -85,6 +89,7 @@ internal class AsciiModeController(private val service: XimeInputMethodService) 
             "switchAscii[$reason]: toggleAsciiMode ok, took ${(System.nanoTime() - t0) / 1_000_000}ms, rime ascii=$ascii"
         )
         withContext(Dispatchers.Main) {
+            if (owner != service.keySessionId || service.passwordEditor) return@withContext
             // 显式同步 uiState.isAsciiMode（权威源 = rime 引擎状态），
             // 不依赖 updateUI 链路异步回写，避免键盘 UI 与 rime 状态脱钩。
             FileLogger.i(XimeInputMethodService.TAG, "switchAscii[$reason]: rime ascii=$ascii, ui before=${service.uiState.value.isAsciiMode}")
@@ -116,9 +121,9 @@ internal class AsciiModeController(private val service: XimeInputMethodService) 
      * 时也必须立刻进入英文键盘，不能等下一次 onStartInput。
      */
     internal fun applySchemaDefault(schemaId: String): Boolean {
-        if (!RimeEngine.isInitialized()) return service.uiState.value.isAsciiMode
-        val target = schemaId.isNotEmpty() &&
-            SchemaManager.isAsciiDefaultSchema(service, schemaId)
+        if (!RimeEngine.isInitialized()) return service.passwordEditor || service.uiState.value.isAsciiMode
+        val target = service.passwordEditor || (schemaId.isNotEmpty() &&
+            SchemaManager.isAsciiDefaultSchema(service, schemaId))
         if (service.rimeEngine.isAsciiMode() != target) {
             service.rimeEngine.setOption("ascii_mode", target)
             FileLogger.i(
@@ -135,7 +140,7 @@ internal class AsciiModeController(private val service: XimeInputMethodService) 
      * 设置引擎选项并返回目标模式，供调用方同步 uiState 与键盘布局。
      */
     internal fun applyStartDecision(attribute: EditorInfo?): Boolean {
-        if (!RimeEngine.isInitialized()) return service.uiState.value.isAsciiMode
+        if (!RimeEngine.isInitialized()) return service.passwordEditor || service.uiState.value.isAsciiMode
         val password = EditorInfoClassifier.isPasswordEditor(attribute)
         val schemaAscii = schemaDefaultsToAscii()
         val target = password || schemaAscii

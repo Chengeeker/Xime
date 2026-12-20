@@ -98,7 +98,6 @@ Java_com_kingzcheung_xime_correction_CorrectionNative_nativeSetLogFile(JNIEnv* e
                                                                       jstring j_path) {
   const char* p = j_path ? env->GetStringUTFChars(j_path, nullptr) : nullptr;
   correction_set_log_file(p);
-  LOGI("plugin log file: %s", p ? p : "(null)");
   if (p) env->ReleaseStringUTFChars(j_path, p);
 }
 
@@ -149,7 +148,6 @@ Java_com_kingzcheung_xime_correction_CorrectionNative_nativeSetModelPaths(
   correction_set_model_paths(c, t);
   if (c) env->ReleaseStringUTFChars(j_channel, c);
   if (t) env->ReleaseStringUTFChars(j_codes, t);
-  LOGI("model paths: channel=%s codes=%s", c ? c : "(null)", t ? t : "(null)");
 }
 
 // 端上自校准的信道宽度（键宽/键高单位）；<=0 表示回退插件默认值

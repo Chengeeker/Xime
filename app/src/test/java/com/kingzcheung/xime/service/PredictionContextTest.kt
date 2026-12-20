@@ -74,4 +74,45 @@ class PredictionContextTest {
         assertFalse(PredictionManager.isValidPredictionContext("你好。"))
         assertTrue(PredictionManager.isValidPredictionContext("你好。世界"))
     }
+
+    @Test
+    fun 敏感会话不得保留首字母或拼接历史前缀() {
+        org.junit.Assert.assertEquals("", PredictionManager.nextEnglishPrefix("", "a", true))
+        org.junit.Assert.assertEquals("", PredictionManager.nextEnglishPrefix("ab", "c", true))
+        org.junit.Assert.assertEquals("abc", PredictionManager.nextEnglishPrefix("ab", "c", false))
+    }
+
+    @Test
+    fun 英文候选拒绝过期前缀和跨会话同前缀() {
+        assertTrue(PredictionManager.canApplyEnglishResult(true, false, "ab", "ab"))
+        assertFalse(PredictionManager.canApplyEnglishResult(false, false, "ab", "ab"))
+        assertFalse(PredictionManager.canApplyEnglishResult(true, true, "ab", "ab"))
+        assertFalse(PredictionManager.canApplyEnglishResult(true, false, "ab", "a"))
+        assertFalse(PredictionManager.canApplyEnglishResult(true, false, "ab", ""))
+    }
+
+    @Test
+    fun 禁学框不保留上下文不触发预测或学习而普通框可恢复() {
+        var allowed = false
+        var responses = 0
+        val context = org.mockito.kotlin.mock<android.content.Context>()
+        val manager = PredictionManager(
+            context = context,
+            serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+            onPredictionResult = { responses++ },
+            allowLearning = { allowed }
+        )
+        manager.appendCommittedText("ignored")
+        manager.recordInput("ignored")
+        manager.recordInputPair("a", "b")
+        manager.getPrediction("ignored")
+        org.junit.Assert.assertEquals("", manager.lastCommittedText)
+        org.junit.Assert.assertEquals(0, responses)
+        org.mockito.kotlin.verifyNoInteractions(context)
+        allowed = true
+        manager.appendCommittedText("normal")
+        org.junit.Assert.assertEquals("normal", manager.lastCommittedText)
+        manager.clearCommittedText()
+        org.junit.Assert.assertEquals("", manager.lastCommittedText)
+    }
 }
