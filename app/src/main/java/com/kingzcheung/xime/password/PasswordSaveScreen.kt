@@ -155,6 +155,11 @@ internal fun PasswordSaveScreen(
     val canSave = editable && choices != null && (selected == "" || option != null)
 
     LaunchedEffect(source, sessionId) {
+        if (repo.status(context).needsSync) {
+            closed = true
+            error = PendingVaultWrite.MESSAGE
+            return@LaunchedEffect
+        }
         if (password.length !in 1..10_000 || username.length > 10_000) {
             closed = true
             error = "登录信息不完整或超过长度限制，无法保存。"

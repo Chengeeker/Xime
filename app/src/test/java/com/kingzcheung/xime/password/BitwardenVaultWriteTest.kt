@@ -278,6 +278,61 @@ class BitwardenVaultWriteTest {
         assertNotNull(edited.getJSONArray("uris").getJSONObject(0).opt("uriChecksum"))
     }
 
+    @Test fun editingKeyedLoginDoesNotAuthorizeAnUncheckedAddress() {
+        val extra = "https://extra.example.org"
+        fun fill(item: JSONObject) = BitwardenVaultRepository.decodeItems(sync(item).toString(), key).single().uris
+        for (singular in listOf(false, true)) {
+            val saved = save(login).body!!.saved()
+            val section = saved.getJSONObject("login")
+            val row = section.getJSONArray("uris").getJSONObject(0)
+            row.remove("uriChecksum")
+            if (singular) {
+                section.remove("uris")
+                section.put("uri", row.getString("uri"))
+            }
+            val before = entry(saved)
+            assertEquals(login.uris, before.uris)
+            val renamed = save(before.copy(title = "Renamed"), saved).body!!
+            assertTrue(renamed.getJSONObject("login").getJSONArray("uris").getJSONObject(0).isNull("uriChecksum"))
+            assertTrue(fill(renamed).isEmpty())
+            val replaced = before.copy(uris = listOf(extra))
+            assertTrue(replaced.hasUriConflict)
+            reject { save(replaced.copy(uriRules = emptyMap()), saved) }
+            for (addresses in listOf(before.uris + extra, listOf(extra) + before.uris)) {
+                val draft = before.copy(uris = addresses)
+                assertFalse(draft.hasUriConflict)
+                val appended = save(draft, saved).body!!
+                assertEquals(addresses, entry(appended).uris)
+                assertEquals(listOf(extra), fill(appended))
+            }
+        }
+    }
+
+    @Test fun replacingARuledAddressRequiresSeparateRemovalAndAddition() {
+        val extra = "https://extra.example.org"
+        val saved = save(login).body!!.saved()
+        val row = saved.getJSONObject("login").getJSONArray("uris").getJSONObject(0)
+        val ordinary = entry(saved).copy(uris = listOf(extra))
+        assertFalse(ordinary.hasUriConflict)
+        assertEquals(listOf(extra), entry(save(ordinary, saved).body!!).uris)
+        for (mode in listOf(0, 1, 2, 3, 4, 5, 7)) {
+            row.put("match", mode)
+            val before = entry(saved)
+            val replaced = before.copy(uris = listOf(extra))
+            assertTrue(replaced.hasUriConflict)
+            reject { save(replaced, saved) }
+            val added = before.copy(uris = before.uris + extra)
+            assertFalse(added.hasUriConflict)
+            val rows = save(added, saved).body!!.getJSONObject("login").getJSONArray("uris")
+            assertEquals(mode, rows.getJSONObject(0).getInt("match"))
+            assertTrue(rows.getJSONObject(1).isNull("match"))
+            assertFalse(rows.getJSONObject(1).isNull("uriChecksum"))
+            val removed = before.copy(uris = emptyList())
+            assertFalse(removed.hasUriConflict)
+            assertTrue(entry(save(removed, saved).body!!).uris.isEmpty())
+        }
+    }
+
     @Test fun existingPasswordHistoryPlacesLatestFirstAndLimitsToFive() {
         val original = BitwardenEntryCodec.encode(login, null, key).saved()
         val old = JSONArray()

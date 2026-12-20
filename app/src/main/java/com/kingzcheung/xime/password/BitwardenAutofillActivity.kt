@@ -167,13 +167,6 @@ class BitwardenAutofillActivity : ComponentActivity() {
     }
 }
 
-private class FillChoice(val id: String, val label: AutofillLabel) {
-    fun matches(item: BitwardenLoginItem): Boolean {
-        val current = AutofillLabel(item)
-        return item.id == id && current.username == label.username && current.title == label.title
-    }
-}
-
 @Composable
 private fun ChooseLogin(
     ticket: AutofillTicket,
@@ -188,7 +181,7 @@ private fun ChooseLogin(
             val repo = BitwardenVaultRepository
             val selected = repo.unlockedItems().asSequence().filter {
                 (ticket.itemId == null || ticket.itemId == it.id) && target.accepts(it)
-            }.distinctBy { it.id }.map { FillChoice(it.id, AutofillLabel(it)) }.toList()
+            }.distinctBy { it.id }.map(::FillChoice).toList()
             selected.takeIf { repo.sessionId.value == session }.orEmpty()
         }
     }

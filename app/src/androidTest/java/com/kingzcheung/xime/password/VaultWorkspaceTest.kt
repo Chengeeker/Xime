@@ -286,6 +286,20 @@ class VaultWorkspaceTest {
         }
     }
 
+    @Test fun pendingCloudWriteKeepsBrowsingAndSyncButBlocksAnotherEdit() {
+        present()
+        compose.runOnIdle { state.status = state.status.copy(needsSync = true) }
+        icon("新增条目").assertDoesNotExist()
+        text(PendingVaultWrite.MESSAGE).assertIsDisplayed()
+        text("同步").performClick()
+        compose.runOnIdle { assertEquals(1, syncCount) }
+        text("登录").performClick()
+        text("Aurora").performClick()
+        icon("编辑条目").assertIsNotEnabled()
+        compose.runOnIdle { state.status = state.status.copy(needsSync = false) }
+        icon("编辑条目").assertIsEnabled()
+    }
+
     @Test fun uncertainUploadFreezesDraftUntilReviewAndSync() {
         present()
         text("登录").performClick()

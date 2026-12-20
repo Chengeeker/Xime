@@ -332,6 +332,10 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     }
 
     fun openProviderSettings() {
+        if (Build.VERSION.SDK_INT >= 34 && runCatching {
+                androidx.credentials.CredentialManager.create(context).createSettingsPendingIntent().send()
+            }.isSuccess
+        ) return
         val intent = if (Build.VERSION.SDK_INT >= 35) {
             Intent(Settings.ACTION_CREDENTIAL_PROVIDER).setData(Uri.parse("package:${context.packageName}"))
         } else {

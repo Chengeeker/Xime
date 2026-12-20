@@ -153,6 +153,8 @@ private fun AccountActions(
                 val date = remember(status.lastSyncAt) {
                     if (status.lastSyncAt > 0) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(status.lastSyncAt)) else ""
                 }
+                if (status.needsSync) Text(PendingVaultWrite.MESSAGE, color = colors.error,
+                    style = MaterialTheme.typography.bodySmall)
                 Text(if (date.isBlank()) "尚未同步" else "上次同步  $date", Modifier.padding(top = 6.dp),
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 Text("登录 ${status.loginCount} 条 · 可自动填充 ${status.autofillCount} 条",
@@ -301,18 +303,19 @@ internal fun VaultWorkspace(
     val current = state.contents
     val catalog = remember(current) { current?.let(::VaultCatalog) }
     val active = state.unlocked
+    val mutationsDisabled = state.busy || state.status.needsSync
     val detail = state.viewingEntry
     val draft = state.draft
     var recycle by remember(current, detail) { mutableStateOf<RecycleRequest?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { recycle = null }
     fun removeKey(entry: BitwardenVaultEntry, key: VaultKeySummary) {
-        if (active && state.unlocked && !state.busy && generation == state.generation &&
+        if (active && state.unlocked && !state.busy && !state.status.needsSync && generation == state.generation &&
             state.contents === current && state.viewingEntry === entry && state.draft == null &&
             !state.checkBeforeRetry && current?.entries?.any { it === entry } == true &&
             entry.passkeys.any { it === key } && owner.lifecycle.currentState == Lifecycle.State.RESUMED
         ) onRemoveKey(entry, key)
     }
-    fun canRecycle(entry: BitwardenVaultEntry, erase: Boolean): Boolean = active && state.unlocked && !state.busy &&
+    fun canRecycle(entry: BitwardenVaultEntry, erase: Boolean): Boolean = active && state.unlocked && !state.busy && !state.status.needsSync &&
         generation == state.generation && state.contents === current && state.viewingEntry === entry &&
         state.draft == null && entry.deleted && (if (erase) entry.canDelete else entry.canRestore) && !state.checkBeforeRetry &&
         current?.entries?.any { it === entry } == true && owner.lifecycle.currentState == Lifecycle.State.RESUMED
@@ -333,7 +336,7 @@ internal fun VaultWorkspace(
             previewReady = true
         }
     }
-    val showAdd = showNav && active && tab == 0 && filter != archive && filter != trash &&
+    val showAdd = showNav && active && !state.status.needsSync && tab == 0 && filter != archive && filter != trash &&
         (filter?.kind != VaultBrowseFilter.Kind.Type || filter.type in BitwardenEntryCodec.fields)
     val home = rememberLazyListState()
     val list = rememberLazyListState()
@@ -380,7 +383,7 @@ internal fun VaultWorkspace(
         state.viewingEntry = entry
     }
     fun edit(entry: BitwardenVaultEntry): Boolean {
-        if (!state.unlocked || state.busy || state.draft != null || generation != state.generation ||
+        if (!state.unlocked || state.busy || state.status.needsSync || state.draft != null || generation != state.generation ||
             tab != state.tab || detail !== state.viewingEntry || owner.lifecycle.currentState != Lifecycle.State.RESUMED) return false
         focus.clearFocus()
         state.message = ""
@@ -390,12 +393,12 @@ internal fun VaultWorkspace(
         return true
     }
     fun currentDraft(expected: BitwardenVaultEntry) = state.draft?.takeIf {
-        state.confirmation == null && !state.busy && !state.checkBeforeRetry && state.unlocked &&
+        state.confirmation == null && !state.busy && !state.status.needsSync && !state.checkBeforeRetry && state.unlocked &&
             state.generation == generation && editor == editSession && it.id == expected.id && it.type == expected.type &&
             it.unavailableReason.isEmpty() && it.type in BitwardenEntryCodec.fields
     }
     fun readyToSave() = draft?.let { currentDraft(it) }?.takeIf { entry ->
-        !controls.replace.value && entry.title.isNotBlank() &&
+        !controls.replace.value && entry.title.isNotBlank() && !entry.hasUriConflict &&
             (entry.type != 5 || !entry.values["privateKey"].isNullOrBlank()) &&
             (entry.id.isEmpty() || (entry.id == state.viewingEntry?.id && entry != state.viewingEntry))
     }
@@ -477,9 +480,13 @@ internal fun VaultWorkspace(
         )
     }
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(state.message, draft != null) {
+    LaunchedEffect(state.message, draft != null, state.status.needsSync, state.busy, showNav, active) {
         val value = state.message
-        if (value.isNotBlank() && !state.checkBeforeRetry) {
+        if (state.status.needsSync && active && showNav && !state.busy) {
+            val result = snackbar.showSnackbar(value.ifBlank { PendingVaultWrite.MESSAGE }, actionLabel = "同步",
+                withDismissAction = true, duration = SnackbarDuration.Indefinite)
+            if (result == SnackbarResult.ActionPerformed && generation == state.generation) onSync()
+        } else if (value.isNotBlank() && !state.checkBeforeRetry) {
             snackbar.showSnackbar(value, withDismissAction = true, duration = SnackbarDuration.Short)
             if (state.message == value && !state.checkBeforeRetry) state.message = ""
         }
@@ -520,7 +527,7 @@ internal fun VaultWorkspace(
                     Box(Modifier.fillMaxSize().windowInsetsPadding(horizontal).clipToBounds()) {
                         VaultSheet(detail.takeUnless { split }, covered = draft != null) { shown, visible ->
                             key(shown.id) {
-                                VaultEntryDetails(shown, current?.folders?.get(shown.folderId).orEmpty(), body, visible, state.busy,
+                                VaultEntryDetails(shown, current?.folders?.get(shown.folderId).orEmpty(), body, visible, mutationsDisabled,
                                     onRemoveKey = { removeKey(shown, it) }) {
                                     requestRecycle(shown, it)
                                 }
@@ -548,7 +555,7 @@ internal fun VaultWorkspace(
                                     }
                                 }
                                 detail != null -> if (detail.unavailableReason.isEmpty()) {
-                                    IconButton({ edit(detail) }, enabled = !state.busy) { Icon(Icons.Outlined.Edit, "编辑条目") }
+                                    IconButton({ edit(detail) }, enabled = !mutationsDisabled) { Icon(Icons.Outlined.Edit, "编辑条目") }
                                 }
                                 active -> {
                                     if (showAdd) {
@@ -595,7 +602,7 @@ internal fun VaultWorkspace(
                                         page == 2 -> LazyColumn(Modifier.widthIn(max = 520.dp).fillMaxSize(),
                                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = header + 12.dp, bottom = bottom + 16.dp)) {
                                             item {
-                                                VaultPasswordGenerator(active && !state.busy, page == tab && draft == null) { password ->
+                                                VaultPasswordGenerator(active && !mutationsDisabled, page == tab && draft == null) { password ->
                                                     state.tab == 2 && state.viewingEntry == null &&
                                                         edit(BitwardenVaultEntry(values = mapOf("password" to password)))
                                                 }
@@ -635,7 +642,7 @@ internal fun VaultWorkspace(
                                         } else if (page == tab) {
                                             key(detail.id) {
                                                 VaultEntryDetails(detail, current?.folders?.get(detail.folderId).orEmpty(), body,
-                                                    draft == null, state.busy, onRemoveKey = { removeKey(detail, it) }) { requestRecycle(detail, it) }
+                                                    draft == null, mutationsDisabled, onRemoveKey = { removeKey(detail, it) }) { requestRecycle(detail, it) }
                                             }
                                         }
                                     }

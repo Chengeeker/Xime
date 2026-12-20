@@ -23,7 +23,9 @@ internal data class BitwardenVaultEntry(
     val passkeys: List<VaultKeySummary> = emptyList(),
     val canDelete: Boolean = !deleted && unavailableReason.isEmpty(),
     val canRestore: Boolean = false,
+    val uriRules: Map<String, Boolean> = emptyMap(),
 ) {
+    val hasUriConflict: Boolean get() = BitwardenEntryCodec.hasUriConflict(uriRules, uris)
     val canManageTrash: Boolean get() = deleted && (canDelete || canRestore)
 }
 
@@ -138,12 +140,14 @@ internal object BitwardenEntryCodec {
                 id = cipher.getString("id"), type = type, title = title, unavailableReason = unavailableReason,
             )
             val section = cipher.optJSONObject(sections.getValue(type)) ?: JSONObject()
+            val rows = if (type == 1) uriObjects(section, key) else emptyList()
             BitwardenVaultEntry(
                 id = cipher.getString("id"), type = type,
                 title = title, notes = plain(cipher.stringOrEmpty("notes")),
                 values = fields.getValue(type).keys.associateWith { plain(section.stringOrEmpty(it)) },
                 canDelete = cipher.permitsVaultAction("delete"),
-                uris = if (type == 1) readUris(section, key) else emptyList(),
+                uris = rows.map { it.first }.filter(String::isNotBlank).distinct(),
+                uriRules = uriRules(rows, key !== userKey),
                 passkeys = if (type == 1) BitwardenPasskeys.metadata(cipher, userKey).map {
                     VaultKeySummary(it.credentialId, it.rpId, it.userName.ifBlank { it.userDisplayName }, it.createdAt.take(10))
                 } else emptyList(),
@@ -261,18 +265,29 @@ internal object BitwardenEntryCodec {
                 }
                 val previousRows = oldLogin?.let { uriObjects(it, key) }.orEmpty()
                 val requested = entry.uris.filter(String::isNotBlank).distinct()
-                // An unchanged list may contain A/B/A matches, empty rows and future per-URI properties.
-                val keepRows = (oldLogin?.optJSONArray("uris")?.length() ?: 0) > 0 &&
-                    previousRows.map { it.first }.filter(String::isNotBlank).distinct() == requested &&
-                    previousRows.all { it.second.stringOrEmpty("uriChecksum").isNotBlank() }
-                if (!keepRows) {
+                val keyed = key !== userKey
+                require(!hasUriConflict(uriRules(previousRows, keyed), requested))
+                fun newRow(uri: String) = JSONObject().put("uri", encrypted(uri)).put("match", JSONObject.NULL)
+                    .put("uriChecksum", encrypted(uriChecksum(uri)))
+                val existing = previousRows.map { it.first }.filter(String::isNotBlank).distinct()
+                val rows = section.optJSONArray("uris")
+                // 保留交错的同址规则、空行及未知字段。新地址单独校验。
+                if (rows != null && rows.length() > 0 && requested.take(existing.size) == existing &&
+                    (keyed || previousRows.all { it.second.stringOrEmpty("uriChecksum").isNotBlank() })
+                ) {
+                    requested.drop(existing.size).forEach { rows.put(newRow(it)) }
+                } else {
                     val byUri = previousRows.groupBy { it.first }
                     val uris = JSONArray()
                     requested.forEach { uri ->
-                        val existing = byUri[uri].orEmpty().map { it.second }
-                        val targets = existing.ifEmpty { listOf(JSONObject().put("uri", encrypted(uri)).put("match", JSONObject.NULL)) }
-                        for (target in targets) {
-                            uris.put(target.put("uriChecksum", encrypted(uriChecksum(uri))))
+                        val matches = byUri[uri]
+                        if (matches == null) uris.put(newRow(uri))
+                        else for ((_, row) in matches) {
+                            // 有独立密钥却缺校验的旧地址必须继续禁止填充。
+                            if (!keyed && row.stringOrEmpty("uriChecksum").isBlank()) {
+                                row.put("uriChecksum", encrypted(uriChecksum(uri)))
+                            }
+                            uris.put(row)
                         }
                     }
                     section.put("uris", uris)
@@ -298,6 +313,23 @@ internal object BitwardenEntryCodec {
 
     private fun uriChecksum(uri: String): String =
         Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(uri.toByteArray()))
+
+    // 多行编辑器无法区分换址和先删后加。记录原地址及其是否带有不能自动转移的规则。
+    private fun uriRules(rows: List<Pair<String, JSONObject>>, keyed: Boolean): Map<String, Boolean> {
+        if (rows.isEmpty()) return emptyMap()
+        val rules = mutableMapOf<String, Boolean>()
+        for ((uri, row) in rows) {
+            if (uri.isBlank()) continue
+            rules[uri] = rules[uri] == true || !row.isNull("match") ||
+                (keyed && row.stringOrEmpty("uriChecksum").isBlank()) ||
+                row.keys().asSequence().any { it != "uri" && it != "uriChecksum" && it != "match" }
+        }
+        return rules.takeIf { true in it.values }.orEmpty()
+    }
+
+    fun hasUriConflict(rules: Map<String, Boolean>, requested: List<String>): Boolean =
+        rules.isNotEmpty() && requested.any { it.isNotBlank() && it !in rules } &&
+            rules.any { (uri, restricted) -> restricted && uri !in requested }
 
     private fun uriObjects(login: JSONObject, key: BitwardenCrypto.Key): List<Pair<String, JSONObject>> {
         val items = login.optJSONArray("uris")

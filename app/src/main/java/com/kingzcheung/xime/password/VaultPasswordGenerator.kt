@@ -62,7 +62,7 @@ internal fun VaultPasswordGenerator(enabled: Boolean, visible: Boolean, onUse: (
             modifier = Modifier.fillMaxWidth(),
             enabled = visible && enabled,
         ) { Text("用于新增登录条目") }
-        if (!enabled) Text("可以在本机生成密码，解锁密码库后可新增登录条目。",
+        if (!enabled) Text("可以在本机生成密码。请在密码库解锁并完成同步后新增登录条目。",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

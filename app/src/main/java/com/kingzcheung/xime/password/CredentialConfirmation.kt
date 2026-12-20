@@ -29,11 +29,11 @@ private fun String.displayText() = take(160).filterNot { it.isISOControl() || it
 @RequiresApi(34)
 @Composable
 internal fun PasswordPicker(
-    request: CheckedCredential.Password, id: String?, cancel: () -> Unit, choose: (String) -> Unit,
+    request: CheckedCredential.Password, id: String?, cancel: () -> Unit, choose: (FillChoice) -> Unit,
 ) {
     val items = remember(request, id) {
         CredentialEntries.logins(request.source, request.allowed)
-            .filter { id == null || id == it.id }.map { it.id to AutofillLabel(it) }
+            .filter { id == null || id == it.id }.map(::FillChoice)
     }
     if (items.isEmpty()) {
         CredentialNotice("此来源没有匹配的登录，请先在 Xime 密码库添加或同步。", cancel)
@@ -44,12 +44,13 @@ internal fun PasswordPicker(
             LazyColumn(Modifier.widthIn(max = 520.dp), contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item { Text("将登录信息填入 " + request.source.uri, style = MaterialTheme.typography.bodyLarge) }
-                items(items, key = { it.first }) { (key, label) ->
+                items(items, key = { it.id }) { choice ->
+                    val label = choice.label
                     VaultCard {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(label.title, style = MaterialTheme.typography.titleMedium)
                             if (label.username.isNotBlank()) Text(label.username, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Button(onClick = { choose(key) }, modifier = Modifier.fillMaxWidth()) { Text("确认填充") }
+                            Button(onClick = { choose(choice) }, modifier = Modifier.fillMaxWidth()) { Text("确认填充") }
                         }
                     }
                 }

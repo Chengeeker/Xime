@@ -32,6 +32,23 @@ class BitwardenV2UriOrderTest {
                 check(current.getJSONObject(i).get("uri") == source.getJSONObject(i).get("uri"))
                 check(current.getJSONObject(i).get("match") == source.getJSONObject(i).get("match"))
             }
+            val extra = "https://extra.example.org"
+            val replaced = after.copy(uris = listOf(second, extra))
+            check(replaced.hasUriConflict)
+            check(runCatching {
+                BitwardenEntryCodec.encodeForWrite(replaced.copy(uriRules = emptyMap()), legacy, user)
+            }.exceptionOrNull() is IllegalArgumentException)
+            val added = after.copy(uris = after.uris + extra)
+            check(!added.hasUriConflict)
+            val appended = BitwardenEntryCodec.encodeForWrite(added, legacy, user)
+            val rows = BitwardenV2Projection.toPatch(appended, user).getJSONObject("typeData").getJSONArray("uris")
+            check(rows.length() == source.length() + 1)
+            for (i in 0 until source.length()) {
+                check(rows.getJSONObject(i).get("uri") == source.getJSONObject(i).get("uri"))
+                check(rows.getJSONObject(i).get("match") == source.getJSONObject(i).get("match"))
+            }
+            check(rows.getJSONObject(source.length()).getString("uri") == extra)
+            check(rows.getJSONObject(source.length()).isNull("match"))
             val deleted = BitwardenEntryCodec.encodeForWrite(after.copy(uris = listOf(second)), legacy, user)
             val remaining = BitwardenV2Projection.toPatch(deleted, user).getJSONObject("typeData").getJSONArray("uris")
             check(remaining.length() == 1 && remaining.getJSONObject(0).getString("uri") == second)

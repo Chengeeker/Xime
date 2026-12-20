@@ -18,12 +18,14 @@ import androidx.credentials.exceptions.domerrors.InvalidStateError
 import androidx.credentials.exceptions.domerrors.SecurityError
 import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
 import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
+import androidx.credentials.provider.BeginGetCredentialOption
 import androidx.credentials.provider.PendingIntentHandler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 internal class SelectionState : ViewModel() {
@@ -60,6 +62,10 @@ abstract class CredentialRequestActivity(private val creating: Boolean) : Compon
             delay(CredentialTicket.TTL - (SystemClock.elapsedRealtime() - ticket.issuedAt))
             finish()
         }
+        if (ticket.query != null) {
+            beginAuthentication(ticket)
+            return
+        }
         setVaultContent {
             var proof by remember { mutableLongStateOf(-1L) }
             var verifiedAt by remember { mutableLongStateOf(0L) }
@@ -71,6 +77,15 @@ abstract class CredentialRequestActivity(private val creating: Boolean) : Compon
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) { null }
+                val key = request as? CheckedCredential.ExistingKey
+                if (key != null && ticket.valid(applicationContext) && repo.hasSession()) {
+                    val session = repo.sessionId.value
+                    ticket.verification?.take(key.source, requireNotNull(ticket.options), key.hash,
+                        session, SystemClock.elapsedRealtime())?.let {
+                        proof = session
+                        verifiedAt = it
+                    }
+                }
                 checked = true
             }
             val active = request
@@ -95,10 +110,16 @@ abstract class CredentialRequestActivity(private val creating: Boolean) : Compon
                                     .also { if (it) state.writeStarted = true }
                             },
                         )
-                        is CheckedCredential.Password -> PasswordPicker(active, ticket.itemId, ::finish) { id ->
-                            val current = CredentialEntries.logins(active.source, active.allowed).singleOrNull { it.id == id }
-                            if (current == null || !allowed() || (ticket.itemId != null && ticket.itemId != id)) finish()
-                            else selected(PasswordCredential(current.username, current.password))
+                        is CheckedCredential.Password -> PasswordPicker(active, ticket.itemId, ::finish) { choice ->
+                            val current = CredentialEntries.logins(active.source, active.allowed)
+                                .singleOrNull { it.id == choice.id }
+                            if (current == null || !choice.matches(current) || !allowed() ||
+                                (ticket.itemId != null && ticket.itemId != choice.id)
+                            ) {
+                                finish()
+                            } else {
+                                selected(PasswordCredential(current.username, current.password))
+                            }
                         }
                         is CheckedCredential.Key -> PasskeyConfirmation(
                             active, ticket, session, recent, onCancel = ::finish,
@@ -141,6 +162,53 @@ abstract class CredentialRequestActivity(private val creating: Boolean) : Compon
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private fun beginAuthentication(ticket: CredentialTicket) {
+        setVaultContent {
+            var verified by remember { mutableStateOf<BeginGetCredentialOption?>(null) }
+            LaunchedEffect(ticket) {
+                val option = try {
+                    PendingIntentHandler.retrieveBeginGetCredentialRequest(intent)?.let {
+                        CredentialEntries.authenticate(ticket, it)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { null }
+                if (option == null || !ticket.valid(applicationContext)) finish()
+                else verified = option
+            }
+            val option = verified
+            var verification by remember { mutableStateOf<QueryVerification?>(null) }
+            if (option != null) VaultCredentialGate(onCancel = ::finish, onAuthenticated = { session ->
+                if (ticket.action == CredentialAction.UseKey) {
+                    verification = QueryVerification(requireNotNull(ticket.query), session, SystemClock.elapsedRealtime())
+                }
+            }) { session ->
+                LaunchedEffect(option, session) {
+                    lifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+                    if (!resumed(ticket, session)) {
+                        finish()
+                        return@LaunchedEffect
+                    }
+                    try {
+                        val updated = CredentialEntries.afterAuthentication(applicationContext, ticket, option, session, verification)
+                        if (resumed(ticket, session)) {
+                            val result = Intent()
+                            PendingIntentHandler.setBeginGetCredentialResponse(result, updated)
+                            setResult(RESULT_OK, result)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        setResult(RESULT_CANCELED)
+                    }
+                    finish()
+                }
+            } else Scaffold { insets ->
+                Box(Modifier.fillMaxSize().padding(insets), Alignment.Center) { CircularProgressIndicator() }
             }
         }
     }

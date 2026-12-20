@@ -84,8 +84,10 @@ internal class CredentialTicket(
     val itemId: String? = null,
     val keyId: String? = null,
     val revision: String? = null,
+    val query: CredentialQuery? = null,
+    val verification: QueryVerification? = null,
+    val issuedAt: Long = SystemClock.elapsedRealtime(),
 ) {
-    val issuedAt = SystemClock.elapsedRealtime()
     internal var inUse = false
     @Volatile internal var active = true
     fun valid(context: Context): Boolean {
@@ -164,25 +166,91 @@ internal object CredentialEntries {
     }
 
     suspend fun get(context: Context, request: BeginGetCredentialRequest): BeginGetCredentialResponse {
-        val result = BeginGetCredentialResponse.Builder()
         val source = CredentialTrust.password(request.callingAppInfo)
-        if (request.callingAppInfo != null && source == null) return result.build()
-        if (!repo.status(context).configured) return result.build()
-        val unlocked = repo.resumeSession(context)
-        val status = repo.status(context)
-        if (!status.configured) return result.build()
-        val session = repo.sessionId.value
-        var count = 0
+        if (request.callingAppInfo != null && source == null) return BeginGetCredentialResponse()
         val options = request.beginGetCredentialOptions.take(12)
+        // 系统查询不等待联网同步。冷启动解封和应用关联校验均留到用户点击之后。
+        return withTimeoutOrNull(1_250L) { entries(context, options, source) }
+            ?: entries(context, options, source, defer = true)
+    }
+
+    // Android 14+ 为 AuthenticationAction 回传原始 begin 请求。按系统 id 找回选项后重新验证。
+    suspend fun authenticate(
+        ticket: CredentialTicket, request: BeginGetCredentialRequest,
+    ): BeginGetCredentialOption? {
+        val query = ticket.query ?: return null
+        val source = CredentialTrust.password(request.callingAppInfo) ?: return null
+        if (ticket.source != source) return null
+        val option = query.selected(request.beginGetCredentialOptions) { it.id } ?: return null
+        when (option) {
+            is BeginGetPasswordOption -> {
+                if (!query.acceptsPassword(source, option.allowedUserIds)) return null
+            }
+            is BeginGetPublicKeyCredentialOption -> {
+                if (!query.acceptsPasskey(source, option.requestJson, option.clientDataHash)) return null
+                val key = BitwardenPasskeys.parseGet(option.requestJson, source.webHost)
+                if (CredentialTrust.passkey(request.callingAppInfo, key.rpId, option.clientDataHash) != source) return null
+            }
+            else -> return null
+        }
+        return option
+    }
+
+    suspend fun afterAuthentication(
+        context: Context, ticket: CredentialTicket, option: BeginGetCredentialOption, session: Long,
+        verification: QueryVerification?,
+    ): BeginGetCredentialResponse {
+        val source = ticket.source ?: return BeginGetCredentialResponse()
+        val query = ticket.query ?: return BeginGetCredentialResponse()
+        if (!ticket.valid(context) || !repo.hasSession() || session != repo.sessionId.value ||
+            query.selected(listOf(option)) { it.id } == null) return BeginGetCredentialResponse()
+        val matches = when (option) {
+            is BeginGetPasswordOption -> query.acceptsPassword(source, option.allowedUserIds)
+            is BeginGetPublicKeyCredentialOption ->
+                query.acceptsPasskey(source, option.requestJson, option.clientDataHash)
+            else -> false
+        }
+        if (!matches) return BeginGetCredentialResponse()
+        return entries(context, listOf(option), source, ticket, verification = verification)
+    }
+
+    private suspend fun entries(
+        context: Context, options: List<BeginGetCredentialOption>, source: VerifiedCaller?,
+        authenticated: CredentialTicket? = null, defer: Boolean = false, verification: QueryVerification? = null,
+    ): BeginGetCredentialResponse {
+        val result = BeginGetCredentialResponse.Builder()
+        val session = repo.sessionId.value
+        val status = repo.status(context)
+        if (!status.configured || (authenticated != null && !status.unlocked)) return result.build()
+        val issued = authenticated?.issuedAt ?: SystemClock.elapsedRealtime()
+        val ready = status.unlocked && !defer
+        val split = authenticated == null && source != null &&
+            (!ready || (source.webHost == null && options.any { it is BeginGetPublicKeyCredentialOption }))
+        var count = 0
         for ((position, option) in options.withIndex()) {
-            val limit = MAX_ENTRIES - count - (options.lastIndex - position)
+            val window = authenticated?.query?.window ?: if (split) queryWindow(position, options.size)
+                else count until (MAX_ENTRIES - (options.lastIndex - position))
+            count = window.first
+            val limit = window.count()
+            val route = if (authenticated != null) QueryRoute.Direct else
+                credentialQueryRoute(source, ready, option is BeginGetPublicKeyCredentialOption)
+            fun action(kind: CredentialAction, title: String, query: CredentialQuery) {
+                val ticket = CredentialTicket(kind, status.email, status.serverUrl, source, query = query, issuedAt = issued)
+                result.addAuthenticationAction(AuthenticationAction(title, CredentialTickets.put(context, ticket)))
+                count++
+            }
             when (option) {
                 is BeginGetPasswordOption -> {
-                    val entries = if (!unlocked || source == null) listOf(null)
+                    if (route == QueryRoute.Authenticate) {
+                        action(CredentialAction.UsePassword, "在 Xime 中查找密码",
+                            CredentialQuery(option.id, requireNotNull(source), passwordUsers = option.allowedUserIds, window = window))
+                        continue
+                    }
+                    val entries = if (source == null) listOf(null)
                     else credentialRows(logins(source, option.allowedUserIds), limit)
                     for (item in entries) {
                         val ticket = CredentialTicket(CredentialAction.UsePassword, status.email, status.serverUrl,
-                            source, itemId = item?.id)
+                            source, itemId = item?.id, issuedAt = issued)
                         val label = item?.let(::AutofillLabel)
                         val entry = PasswordCredentialEntry.Builder(context,
                             label?.suggestion(count) ?: "在 Xime 中选择密码", CredentialTickets.put(context, ticket), option)
@@ -195,12 +263,19 @@ internal object CredentialEntries {
                     val key = runCatching { BitwardenPasskeys.parseGet(option.requestJson, source?.webHost) }
                         .getOrNull() ?: continue
                     if (source != null && !CredentialOrigins.accepts(source, key.rpId, option.clientDataHash)) continue
-                    // Native requests need website verification before any account-specific details can be disclosed.
-                    val entries = if (!unlocked || source?.webHost == null) listOf(null)
+                    if (route == QueryRoute.Authenticate) {
+                        val title = if (source?.webHost == null) "验证应用后查找通行密钥" else "在 Xime 中查找通行密钥"
+                        action(CredentialAction.UseKey, "$title · ${key.rpId}",
+                            CredentialQuery(option.id, requireNotNull(source), requestJson = option.requestJson,
+                                clientHash = option.clientDataHash, window = window))
+                        continue
+                    }
+                    val entries = if (source == null) listOf(null)
                     else credentialRows(repo.passkeys(session, key), limit)
                     for (item in entries) {
                         val ticket = CredentialTicket(CredentialAction.UseKey, status.email, status.serverUrl, source,
-                            option.requestJson, item?.itemId, item?.info?.credentialId, item?.revision)
+                            option.requestJson, item?.itemId, item?.info?.credentialId, item?.revision,
+                            verification = verification, issuedAt = issued)
                         val name = passkeySuggestion(item?.info?.userName, count)
                         val entry = PublicKeyCredentialEntry.Builder(context, name,
                             CredentialTickets.put(context, ticket), option)

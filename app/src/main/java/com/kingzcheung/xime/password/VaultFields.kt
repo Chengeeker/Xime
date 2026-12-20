@@ -358,8 +358,14 @@ internal fun VaultEditor(
                     secret = draft.uris.any { it.isSensitiveUri() }, revealed = revealed == "uris", onToggle = { toggle("uris") }) {
                     onChange { current -> current.copy(uris = it.split('\n')) }
                 }
-                Text("每行填写一个地址", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val conflict = draft.hasUriConflict
+                Text(
+                    if (conflict) "旧地址有匹配规则或缺少校验。请保留旧地址，或先单独删除并保存，再添加新地址。新地址使用默认匹配规则。"
+                    else "每行填写一个地址",
+                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (conflict) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         item {

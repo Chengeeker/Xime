@@ -136,7 +136,7 @@ internal class VaultEditorState : ViewModel() {
                 if (!repository.hasSession()) {
                     if (contents != null) clear()
                     status = repository.status(context)
-                } else if (result !is BitwardenOperation.Failure || contents == null) {
+                } else if (result !is BitwardenOperation.Failure || contents == null || repository.status(context).needsSync) {
                     val updated = repository.vaultContents()
                     if (ticket != generation) return@launch
                     if (updated == null || updated.sessionId != repository.sessionId.value) {
