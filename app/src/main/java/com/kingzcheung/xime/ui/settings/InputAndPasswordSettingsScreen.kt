@@ -77,6 +77,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kingzcheung.xime.keyboard.ToolbarButton
+import com.kingzcheung.xime.password.BitwardenAutofillService
 import com.kingzcheung.xime.password.BitwardenOperation
 import com.kingzcheung.xime.password.BitwardenVerification
 import com.kingzcheung.xime.password.BitwardenVaultActivity
@@ -198,6 +199,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     }
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
+    var offerSave by remember { mutableStateOf(BitwardenAutofillService.saveEnabled(appContext)) }
     var buttonVisible by remember {
         mutableStateOf(ToolbarButton.PASSWORDS.id in SettingsPreferences.getToolbarButtons(context))
     }
@@ -575,6 +577,16 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                             subtitle = "在系统设置中选择 Xime，Android 14 及以上可提供密码和通行密钥",
                             onClick = ::openProviderSettings,
                             showArrow = true,
+                        )
+                        SettingsToggleItem(
+                            icon = Icons.Outlined.Lock,
+                            title = "提示保存密码",
+                            subtitle = "登录或修改密码后，由系统提示，在 Xime 中确认新建或更新。应用主动请求保存时仍可选择 Xime。",
+                            checked = offerSave,
+                            onCheckedChange = { enabled ->
+                                BitwardenAutofillService.setSaveEnabled(appContext, enabled)
+                                offerSave = enabled
+                            },
                         )
                         Text(
                             "在支持的应用和浏览器中创建、使用通行密钥。创建后将加密保存到个人 Bitwarden 密码库。",
