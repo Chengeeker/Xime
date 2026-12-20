@@ -103,9 +103,21 @@ object DictionaryPackManager {
         val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: uri.lastPathSegment.orEmpty()
-        val bytes = context.contentResolver.openInputStream(uri)?.use { DictionaryPackFormat.readBounded(it, DictionaryPackFormat.MAX_DOWNLOAD) }
+        val excel = name.endsWith(".xlsx", true) || context.contentResolver.getType(uri) == DictionaryXlsx.MIME
+        val limit = if (excel) DictionaryXlsx.LIMIT else DictionaryPackFormat.MAX_DOWNLOAD
+        val bytes = context.contentResolver.openInputStream(uri)?.use { DictionaryPackFormat.readBounded(it, limit) }
             ?: error("无法读取所选文件")
-        DictionaryPackFormat.parse(bytes, name)
+        val fileName = if (excel && !name.endsWith(".xlsx", true)) "$name.xlsx" else name
+        DictionaryPackFormat.parseLocal(bytes, fileName, phraseSource = { context.assets.open(DictionaryTable.FROST_BASE) }) {
+            DictionaryTable.frostReadings(context.assets.open(DictionaryTable.FROST))
+        }
+    }
+
+    suspend fun saveTemplate(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
+        context.assets.open(DictionaryXlsx.ASSET).use { source ->
+            val output = context.contentResolver.openOutputStream(uri, "wt") ?: error("无法写入所选位置")
+            output.use { source.copyTo(it) }
+        }
     }
 
     suspend fun stage(context: Context, preview: DictionaryPackPreview, sourceUrl: String = "") = withContext(Dispatchers.IO) {

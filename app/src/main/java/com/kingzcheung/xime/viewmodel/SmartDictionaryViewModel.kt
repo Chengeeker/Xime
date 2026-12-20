@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -24,6 +25,7 @@ data class SmartDictionaryState(
     val busy: Boolean = false,
     val message: String = "",
     val failed: Boolean = false,
+    val fileOperation: Boolean = false,
     val cloud: DictionaryCloudState = DictionaryCloudState(emptyList(), false, 24, emptyList(), 0, ""),
 )
 
@@ -42,6 +44,7 @@ class SmartDictionaryViewModel(application: Application) : AndroidViewModel(appl
                     mutableState.update { it.copy(
                         message = if (succeeded) "词库已编译并部署" else "部署失败，已恢复原词库；请查看更新历史",
                         failed = !succeeded,
+                        fileOperation = false,
                     ) }
                 }
             }
@@ -63,9 +66,13 @@ class SmartDictionaryViewModel(application: Application) : AndroidViewModel(appl
             refresh()
         }
     }
-    fun importFrom(uri: Uri) = operation {
+    fun importFrom(uri: Uri) = fileResult {
         val preview = DictionaryPackManager.preview(context, uri)
         mutableState.update { it.copy(preview = preview) }
+    }
+    fun saveTemplate(uri: Uri) = fileResult {
+        DictionaryPackManager.saveTemplate(context, uri)
+        mutableState.update { it.copy(message = "Excel 模板已保存。填写后点「从本地导入」选择该文件。") }
     }
     fun dismissPreview() { mutableState.update { it.copy(preview = null) } }
     fun install() = operation {
@@ -121,15 +128,28 @@ class SmartDictionaryViewModel(application: Application) : AndroidViewModel(appl
         val cloud = DictionaryCloudUpdates.state(context)
         mutableState.update { it.copy(snapshot = snapshot, cloud = cloud) }
     }
-    private fun operation(block: suspend () -> Unit) {
+    // 从系统文件选择器返回时，ON_RESUME 可能已经在刷新目录，不能因此丢弃所选文件。
+    private fun fileResult(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            state.first { !it.busy }
+            operation(fileOperation = true, block = block)
+        }
+    }
+    private fun operation(fileOperation: Boolean = false, block: suspend () -> Unit) {
         if (mutableState.value.busy) return
-        mutableState.update { it.copy(busy = true, message = "", failed = false) }
+        mutableState.update { it.copy(busy = true, message = "", failed = false, fileOperation = fileOperation) }
         viewModelScope.launch {
             try { block() }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 mutableState.update { it.copy(message = failure.message ?: "词库操作失败", failed = true) }
-                runCatching { refresh() }
+                try {
+                    refresh()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // 保留首次错误，避免刷新失败覆盖导入原因。
+                }
             } finally { mutableState.update { it.copy(busy = false) } }
         }
     }

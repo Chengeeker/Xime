@@ -1,5 +1,6 @@
 package com.kingzcheung.xime.settings
 
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -84,6 +85,7 @@ class FrostPackDeploymentTest {
             verify()
             if (phase == "coexist") coexist()
             if (phase == "local") local()
+            if (phase == "excel") excel()
             if (phase == "defaults") verifyNormalInput()
             if (phase == "benchmark") benchmark()
             if (phase == "worker") verifyPeriodicUpdate()
@@ -349,6 +351,30 @@ class FrostPackDeploymentTest {
     private suspend fun local() {
         val tsv = "词条\t拼音\t权重\n霜鹤珐露珊珏\tshuang he fa lu shan jue\t100000\n"
         val pack = DictionaryPackFormat.parse(tsv.toByteArray(), "原神补充.tsv")
+        exerciseLocalPack(pack)
+    }
+
+    private suspend fun excel() {
+        val before = DictionaryPackManager.snapshot(context)
+        val file = File(context.cacheDir, "原神补充.xlsx")
+        val uri = Uri.fromFile(file)
+        DictionaryPackManager.saveTemplate(context, uri)
+        assertArrayEquals(context.assets.open(DictionaryXlsx.ASSET).use { it.readBytes() }, file.readBytes())
+        assertFalse(DictionaryPackManager.preview(context, uri).canInstall)
+        InstrumentationRegistry.getInstrumentation().context.assets.open("template-filled.xlsx").use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+        }
+        val preview = DictionaryPackManager.preview(context, uri)
+        assertEquals(2, preview.entries.size)
+        assertEquals(2, preview.skippedRows)
+        assertEquals(1, preview.generatedReadings)
+        assertEquals(1, preview.duplicates)
+        assertEquals(before, DictionaryPackManager.snapshot(context))
+        exerciseLocalPack(preview)
+        assertEquals(before.installed, DictionaryPackManager.snapshot(context).installed)
+    }
+
+    private suspend fun exerciseLocalPack(pack: DictionaryPackPreview) {
         assertTrue(pack.canInstall)
         DictionaryPackManager.stage(context, pack)
         DictionaryPackManager.applyPending(context)

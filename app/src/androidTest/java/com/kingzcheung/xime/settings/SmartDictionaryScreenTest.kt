@@ -1,9 +1,17 @@
 package com.kingzcheung.xime.settings
 
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
@@ -26,6 +34,117 @@ class SmartDictionaryScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val args = InstrumentationRegistry.getArguments()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun spreadsheetSavePreviewCancelAndInstall() {
+        assumeTrue(args.getString("ximeDictionaryLab") == "excelUi" && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        check(File(context.filesDir, "xime-dictionary-lab").isFile)
+        assertTrue(RimeConfigHelper.ensureDeployment(context))
+        val before = runBlocking { DictionaryPackManager.snapshot(context, true) }
+        assertNull(before.pending)
+        val sample = File(context.cacheDir, "校验词条.xlsx")
+        val template = File(context.cacheDir, "保存模板.xlsx")
+        val damaged = File(context.cacheDir, "损坏样本.xlsx")
+        val invalidCode = File(context.cacheDir, "拼音样本.tsv").apply {
+            writeText("词条\t拼音\t权重\t审核状态\t更新时间\n原神\txyz qqq\t500\tapproved\t\n")
+        }
+        InstrumentationRegistry.getInstrumentation().context.assets.open("template-filled.xlsx").use { input ->
+            sample.outputStream().use { input.copyTo(it) }
+        }
+        val pack = runBlocking { DictionaryPackManager.preview(context, Uri.fromFile(sample)) }
+        damaged.writeBytes(sample.readBytes().copyOf(sample.length().toInt() - 1))
+        var selection = damaged
+        check(before.installed.none { it.id == pack.id })
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                    val file = when (contract) {
+                        is ActivityResultContracts.CreateDocument -> template
+                        is ActivityResultContracts.OpenDocument -> {
+                            assertTrue((input as Array<*>).contains(DictionaryXlsx.MIME))
+                            selection
+                        }
+                        else -> error("unexpected activity result")
+                    }
+                    dispatchResult(requestCode, Uri.fromFile(file))
+                }
+            }
+        }
+        val dark = mutableStateOf(false)
+        fun waitFor(text: String) = compose.waitUntil(60_000) {
+            compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        fun openFiles() {
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("保存 Excel 模板"))
+            compose.waitUntil(20_000) { compose.onAllNodes(hasText("从本地导入") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        }
+        try {
+            compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+            compose.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                    XimeTheme(darkTheme = dark.value) {
+                        SmartDictionaryContent(onBack = {}, onOpenSchemas = {})
+                    }
+                }
+            }
+            openFiles()
+            compose.onNodeWithText("保存 Excel 模板").assertIsDisplayed().performClick()
+            compose.waitUntil(15_000) { template.length() == context.assets.open(DictionaryXlsx.ASSET).use { it.available().toLong() } }
+            assertArrayEquals(context.assets.open(DictionaryXlsx.ASSET).use { it.readBytes() }, template.readBytes())
+            compose.waitUntil(15_000) { compose.onNodeWithText("Excel 模板已保存", substring = true).isDisplayed() }
+            compose.onNodeWithText("Excel 模板已保存", substring = true).assertIsDisplayed()
+            openFiles()
+            capture("excel-entry")
+            compose.onNodeWithText("从本地导入").performClick()
+            compose.waitUntil(15_000) { compose.onNodeWithText("压缩文件不完整", substring = true).isDisplayed() }
+            compose.onNodeWithText("压缩文件不完整", substring = true).assertIsDisplayed()
+            assertEquals(before.installed, runBlocking { DictionaryPackManager.snapshot(context).installed })
+            selection = invalidCode
+            openFiles()
+            compose.onNodeWithText("从本地导入").performClick()
+            waitFor("导入预览")
+            compose.onNodeWithText("安装词库").performClick()
+            waitFor("拼音不在本机白霜")
+            compose.onNode(hasText("拼音不在本机白霜", substring = true) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+            capture("excel-invalid", dialog = true)
+            compose.onNodeWithText("取消").performClick()
+            assertEquals(before.installed, runBlocking { DictionaryPackManager.snapshot(context).installed })
+            selection = sample
+            openFiles()
+            compose.onNodeWithText("从本地导入").performClick()
+            waitFor("导入预览")
+            compose.onNodeWithText("已跳过 2 条", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("补全 1 行拼音", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("安装词库").assertIsEnabled()
+            capture("excel-light", dialog = true)
+            compose.runOnIdle { dark.value = true }
+            capture("excel-dark", dialog = true)
+            compose.onNodeWithText("取消").performClick()
+            assertEquals(before.installed, runBlocking { DictionaryPackManager.snapshot(context).installed })
+            openFiles()
+            compose.onNodeWithText("从本地导入").performClick()
+            waitFor("导入预览")
+            compose.onNodeWithText("安装词库").performClick()
+            compose.waitUntil(60_000) {
+                val state = runBlocking { DictionaryPackManager.snapshot(context) }
+                state.pending == null && state.installed.any { it.id == pack.id && it.entryCount == 2 }
+            }
+            openFiles()
+            compose.onNodeWithText("从本地导入").performClick()
+            waitFor("原有的 2 条")
+            compose.onNodeWithText("替换词库").assertIsEnabled()
+            capture("excel-replace", dialog = true)
+            compose.onNodeWithText("取消").performClick()
+        } finally {
+            runBlocking {
+                val state = DictionaryPackManager.snapshot(context)
+                if ((state.pending ?: state.installed).any { it.id == pack.id }) {
+                    DictionaryPackManager.uninstall(context, pack.id)
+                    DictionaryPackManager.applyPending(context)
+                }
+                assertEquals(before.installed, DictionaryPackManager.snapshot(context).installed)
+            }
+        }
+    }
 
     @Test fun pendingSurvivesMissingSchemaAndResumesWithoutNetwork() {
         assumeTrue(args.getString("ximeDictionaryLab") == "ui" && Build.HARDWARE in setOf("ranchu", "goldfish"))
@@ -96,10 +215,10 @@ class SmartDictionaryScreenTest {
         }
     }
 
-    private fun capture(label: String) {
+    private fun capture(label: String, dialog: Boolean = false) {
         if (args.getString("capture") != "true") return
         compose.waitForIdle()
-        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val bitmap = (if (dialog) compose.onNode(isDialog()) else compose.onRoot()).captureToImage().asAndroidBitmap()
         File(context.cacheDir, "dict-$label.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 }

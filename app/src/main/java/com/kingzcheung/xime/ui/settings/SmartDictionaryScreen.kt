@@ -7,6 +7,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
@@ -14,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -25,6 +29,7 @@ import com.kingzcheung.xime.ui.theme.hapticAction
 import com.kingzcheung.xime.viewmodel.SmartDictionaryViewModel
 import com.kingzcheung.xime.settings.CloudDictionary
 import com.kingzcheung.xime.settings.CatalogInstallationState
+import com.kingzcheung.xime.settings.DictionaryXlsx
 import java.text.DateFormat
 import java.util.Date
 
@@ -35,6 +40,9 @@ fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.load() }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::importFrom) }
+    val template = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DictionaryXlsx.MIME)) { uri ->
+        uri?.let(model::saveTemplate)
+    }
     var uninstallId by remember { mutableStateOf<String?>(null) }
     var showUrl by rememberSaveable { mutableStateOf(false) }
     var url by rememberSaveable { mutableStateOf("") }
@@ -62,8 +70,8 @@ fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
                         }
                     }
                 }
-                if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if (state.message.isNotBlank()) item {
+                if (state.busy && !state.fileOperation) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (state.message.isNotBlank() && !state.fileOperation && state.preview == null) item {
                     Text(state.message, color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 }
                 if (state.snapshot.pending != null && !state.snapshot.needsSchema) item {
@@ -118,13 +126,27 @@ fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
                     Text("专题词库", style = MaterialTheme.typography.titleLarge)
                     Text("词典源文件在本机编译，供白霜全拼、小鹤双拼和混输使用。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = !state.busy, onClick = { launcher.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) }) { Text("从本地导入") }
+                item(key = "import") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !state.busy, onClick = {
+                            launcher.launch(arrayOf("text/*", DictionaryXlsx.MIME, "application/zip", "application/octet-stream", "application/yaml", "application/x-yaml"))
+                        }) { Text("从本地导入") }
+                        OutlinedButton(enabled = !state.busy, onClick = { template.launch("我的词库.xlsx") }) { Text("保存 Excel 模板") }
+                    }
+                    Text("Excel 只导入「已核对，可发布」的行。不同专题请分开命名。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.fileOperation) {
+                        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                        if (state.message.isNotBlank()) {
+                            val feedback = remember { BringIntoViewRequester() }
+                            LaunchedEffect(state.message) { feedback.bringIntoView() }
+                            Text(state.message, modifier = Modifier.bringIntoViewRequester(feedback).padding(top = 8.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                        }
                     }
                 }
                 val packs = (state.snapshot.pending.orEmpty() + state.snapshot.installed).distinctBy { it.id }
-                if (packs.isEmpty()) item { Text("尚未安装专题词库。支持 TXT、TSV、Rime dict.yaml 和 ZIP；文本词条需带逐字空格拼音。") }
+                if (packs.isEmpty()) item { Text("尚未安装专题词库。支持 Excel (.xlsx)、TXT、TSV、Rime dict.yaml 和 ZIP。文本词条需带逐字空格拼音。") }
                 items(packs, key = { it.id }) { pack ->
                     val changing = state.snapshot.hasPendingChange(pack.id)
                     val removing = changing && state.snapshot.pending?.none { it.id == pack.id } == true
@@ -217,17 +239,33 @@ fun SmartDictionaryContent(onBack: () -> Unit, onOpenSchemas: () -> Unit) {
             dismissButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
     }
     state.preview?.let { preview ->
-        AlertDialog(onDismissRequest = { if (!state.busy) model.dismissPreview() }, title = { Text("导入预览：${preview.name}") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${preview.entries.size} 条有效词条 · 去重 ${preview.duplicates} 条 · ${preview.encoding}")
-                if (preview.errors.isNotEmpty()) Text(preview.errors.take(5).joinToString("\n"), color = MaterialTheme.colorScheme.error)
-                LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                    items(preview.entries.take(40)) { Text("${it.word}  ${it.code}", style = MaterialTheme.typography.bodySmall) }
+        val existing = (state.snapshot.pending ?: state.snapshot.installed).find { it.id == preview.id }
+        val rows = rememberLazyListState()
+        val installationError = state.message.takeIf { state.failed && it.isNotBlank() }
+        LaunchedEffect(installationError) { if (installationError != null) rows.scrollToItem(0) }
+        AlertDialog(onDismissRequest = { if (!state.busy) model.dismissPreview() }, title = { Text("导入预览：${preview.name}",
+            maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = { LazyColumn(Modifier.heightIn(max = 360.dp), state = rows, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (installationError != null) item { Text(installationError, color = MaterialTheme.colorScheme.error) }
+                item { Text("${preview.entries.size} 条有效词条 · 去重 ${preview.duplicates} 条 · ${preview.encoding}") }
+                if (preview.skippedRows > 0) item { Text("已跳过 ${preview.skippedRows} 条待审核或不收录的词条。") }
+                if (preview.generatedReadings > 0) item { Text("已在本机补全 ${preview.generatedReadings} 行拼音，请核对读音。") }
+                if (existing != null && preview.canInstall) item {
+                    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
+                        val hint = if (preview.id.startsWith("local_")) "另存专题请先改文件名。" else "两个词库的 ID 相同。"
+                        Text("将替换「${existing.name}」原有的 ${existing.entryCount} 条。$hint", Modifier.fillMaxWidth().padding(12.dp))
+                    }
                 }
-                if (preview.entries.size > 40) Text("预览前 40 条，安装包含全部有效词条。", style = MaterialTheme.typography.bodySmall)
+                items(preview.errors) { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (preview.entries.size > 40) item { Text("预览前 40 条，安装包含全部有效词条。", style = MaterialTheme.typography.bodySmall) }
+                items(preview.entries.take(40)) { Text("${it.word}  ${it.code}", style = MaterialTheme.typography.bodySmall) }
             } },
-            confirmButton = { TextButton(enabled = preview.canInstall && !state.busy, onClick = model::install) { Text("安装词库") } },
-            dismissButton = { TextButton(enabled = !state.busy, onClick = model::dismissPreview) { Text("取消") } })
+            confirmButton = { Button(enabled = preview.canInstall && !state.busy, onClick = model::install) {
+                Text(if (existing != null && preview.canInstall) "替换词库" else "安装词库")
+            } },
+            dismissButton = { TextButton(enabled = !state.busy, onClick = model::dismissPreview,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) { Text("取消") } })
     }
     uninstallId?.let { id ->
         AlertDialog(onDismissRequest = { uninstallId = null }, title = { Text("卸载专题词库？") }, text = { Text("卸载此专题的托管词典源文件；输入会话结束后生效。") },
