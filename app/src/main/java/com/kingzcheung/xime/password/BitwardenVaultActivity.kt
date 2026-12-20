@@ -149,7 +149,7 @@ internal class VaultEditorState : ViewModel() {
                 message = when (result) {
                     is BitwardenOperation.Success -> success
                     is BitwardenOperation.Failure -> result.message
-                    BitwardenOperation.TwoFactorRequired -> "请在密码管理中完成二步验证"
+                    is BitwardenOperation.TwoFactorRequired -> "请在密码管理中完成二步验证"
                     null -> ""
                 }
             } catch (e: CancellationException) {
@@ -218,8 +218,14 @@ class BitwardenVaultActivity : ComponentActivity() {
                     onUnlock = { pass -> state.operate(app) { repo.unlock(app, pass) } },
                     onSync = { state.operate(app, "已同步密码库") { repo.sync(app) } },
                     onLock = { state.lock(app) },
-                    onSave = { entry -> state.operate(app, "已保存到 Bitwarden", true) { repo.saveEntry(app, entry) } },
-                    onTrash = { entry -> state.operate(app, "已移入回收站", true) { repo.trashEntry(app, entry) } },
+                    onSave = { entry -> state.operate(app, "已保存到 Bitwarden", true) { repo.saveEntry(app, entry, session) } },
+                    onTrash = { entry -> state.operate(app, "已移入回收站", true) { repo.trashEntry(app, entry, session) } },
+                    onRecycle = { entry, erase ->
+                        state.operate(app, if (erase) "已永久删除" else "已恢复条目", true) {
+                            if (erase) repo.deletePermanently(app, entry, session)
+                            else repo.restoreEntry(app, entry, session)
+                        }
+                    },
                 )
             }
         }

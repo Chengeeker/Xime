@@ -37,6 +37,7 @@ class VaultWorkspaceTest {
     private var syncCount = 0
     private var saved: BitwardenVaultEntry? = null
     private var trashed: BitwardenVaultEntry? = null
+    private val recycled = mutableListOf<Pair<String, Boolean>>()
     private val state = VaultEditorState()
     private val example = BitwardenVaultEntry(
         "a", title = "Aurora", favorite = true, folderId = "f1",
@@ -52,7 +53,7 @@ class VaultWorkspaceTest {
         BitwardenVaultEntry("f", 4, "工作身份"),
         BitwardenVaultEntry("g", 5, "密钥", unavailableReason = "该类型暂不可读"),
         BitwardenVaultEntry("h", title = "隐藏的归档", archived = true),
-        BitwardenVaultEntry("i", title = "已删除", deleted = true),
+        BitwardenVaultEntry("i", title = "已删除", deleted = true, canManageTrash = true, unavailableReason = "回收站条目"),
     ) + List(15) { BitwardenVaultEntry("item$it", title = "工作空间 ${it + 1}", folderId = "f2") }
 
     private fun present(narrow: Boolean = false) {
@@ -65,7 +66,8 @@ class VaultWorkspaceTest {
                 Box(if (narrow) Modifier.width(320.dp) else Modifier) {
                     XimeTheme(darkTheme = dark.value, themeId = "lavender_purple") {
                         VaultWorkspace(state, onExit = {}, onSettings = {}, onUnlock = {}, onSync = { syncCount++ }, onLock = { state.clear() },
-                            onSave = { saved = it }, onTrash = { trashed = it })
+                            onSave = { saved = it }, onTrash = { trashed = it },
+                            onRecycle = { entry, erase -> recycled.add(entry.id to erase) })
                     }
                 }
             }
@@ -317,6 +319,27 @@ class VaultWorkspaceTest {
             confirm()
             assertEquals("newly-entered", state.draft?.values?.get("password"))
         }
+    }
+
+    @Test fun recycleIsExplicitAndConfinedToDeletedItem() {
+        present()
+        compose.runOnIdle { state.filter = trash }
+        text("已删除").performClick()
+        icon("编辑条目").assertDoesNotExist()
+        text("永久删除").performClick()
+        val stale = text("确认永久删除").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val dismiss = text("取消").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle {
+            dismiss()
+            stale()
+            assertTrue(recycled.isEmpty())
+        }
+        text("恢复条目").performClick()
+        text("确认恢复").performClick()
+        compose.runOnIdle { assertEquals(listOf("i" to false), recycled) }
+        text("永久删除").performClick()
+        text("确认永久删除").performClick()
+        compose.runOnIdle { assertEquals(listOf("i" to false, "i" to true), recycled) }
     }
 
     private fun openTrash() {

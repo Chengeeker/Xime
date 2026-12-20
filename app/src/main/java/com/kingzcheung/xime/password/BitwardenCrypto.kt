@@ -25,10 +25,13 @@ internal object BitwardenCrypto {
         }
     }
 
-    fun deriveMasterKey(password: String, email: String, kdf: Int, iterations: Int, memoryMb: Int, parallelism: Int): ByteArray {
+    fun deriveMasterKey(
+        password: String, email: String, kdf: Int, iterations: Int, memoryMb: Int, parallelism: Int,
+        accountSalt: String? = null,
+    ): ByteArray {
         require(iterations in 1..5_000_000) { "Unsupported Bitwarden KDF parameters" }
         val passwordBytes = password.toByteArray(StandardCharsets.UTF_8)
-        val emailBytes = email.trim().lowercase(Locale.ENGLISH).toByteArray(StandardCharsets.UTF_8)
+        val emailBytes = (accountSalt ?: email.trim().lowercase(Locale.ENGLISH)).toByteArray(StandardCharsets.UTF_8)
         try {
             return when (kdf) {
                 0 -> pbkdf2(passwordBytes, emailBytes, iterations)

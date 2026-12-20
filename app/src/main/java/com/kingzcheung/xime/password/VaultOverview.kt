@@ -258,7 +258,7 @@ internal fun VaultResults(
         }
         itemsIndexed(rows) { index, entry ->
             val colors = MaterialTheme.colorScheme
-            val available = entry.unavailableReason.isBlank()
+            val available = entry.unavailableReason.isBlank() || entry.deleted && entry.canManageTrash
             val highlighted = selected == entry.id
             Row(
                 Modifier.fillMaxWidth().clip(itemShape(index, rows.size))

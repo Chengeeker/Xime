@@ -262,6 +262,8 @@ private fun Confirmation(trash: Boolean, uncertain: Boolean, onCancel: () -> Uni
     )
 }
 
+private class RecycleRequest(val item: BitwardenVaultEntry, val erase: Boolean)
+
 @Composable
 internal fun VaultWorkspace(
     state: VaultEditorState,
@@ -272,6 +274,7 @@ internal fun VaultWorkspace(
     onLock: () -> Unit,
     onSave: (BitwardenVaultEntry) -> Unit,
     onTrash: (BitwardenVaultEntry) -> Unit,
+    onRecycle: (BitwardenVaultEntry, Boolean) -> Unit,
 ) = key(state.generation) {
     var editSession by remember { mutableIntStateOf(0) }
     val editor = editSession
@@ -288,6 +291,15 @@ internal fun VaultWorkspace(
     val active = state.unlocked
     val detail = state.viewingEntry
     val draft = state.draft
+    var recycle by remember(current, detail) { mutableStateOf<RecycleRequest?>(null) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { recycle = null }
+    fun canRecycle(entry: BitwardenVaultEntry): Boolean = active && state.unlocked && !state.busy &&
+        generation == state.generation && state.contents === current && state.viewingEntry === entry &&
+        state.draft == null && entry.deleted && entry.canManageTrash && !state.checkBeforeRetry &&
+        current?.entries?.any { it === entry } == true && owner.lifecycle.currentState == Lifecycle.State.RESUMED
+    fun requestRecycle(entry: BitwardenVaultEntry, erase: Boolean) {
+        if (recycle == null && canRecycle(entry)) recycle = RecycleRequest(entry, erase)
+    }
     val controls = remember(editor, draft?.id, draft?.type) { VaultEditorControls() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { controls.reset() }
     val filter = state.filter
@@ -342,7 +354,7 @@ internal fun VaultWorkspace(
         }
     }
     fun open(entry: BitwardenVaultEntry) {
-        if (!state.unlocked || state.busy || entry.unavailableReason.isNotBlank() || state.draft != null ||
+        if (!state.unlocked || state.busy || (entry.unavailableReason.isNotBlank() && !(entry.deleted && entry.canManageTrash)) || state.draft != null ||
             generation != state.generation || tab != state.tab) return
         focus.clearFocus()
         state.message = ""
@@ -365,6 +377,7 @@ internal fun VaultWorkspace(
     }
     fun readyToSave() = draft?.let { currentDraft(it) }?.takeIf { entry ->
         !controls.replace.value && entry.title.isNotBlank() &&
+            (entry.type != 5 || !entry.values["privateKey"].isNullOrBlank()) &&
             (entry.id.isEmpty() || (entry.id == state.viewingEntry?.id && entry != state.viewingEntry))
     }
     fun saveDraft() {
@@ -403,6 +416,45 @@ internal fun VaultWorkspace(
             title = { Text("请先核对云端条目") },
             text = { Text(state.message) },
             confirmButton = { TextButton(onClick = { state.message = "" }) { Text("知道了") } },
+        )
+    }
+    recycle?.let { request ->
+        fun dismiss() { if (recycle === request) recycle = null }
+        val erase = request.erase
+        AlertDialog(
+            onDismissRequest = ::dismiss,
+            title = { Text(if (erase) "永久删除此条目？" else "从回收站恢复？") },
+            text = {
+                Column {
+                    Text(request.item.title, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(if (erase) "此操作会删除 Bitwarden 云端数据，不能撤销。" else "恢复后将重新参与同步和匹配。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = hapticAction {
+                    if (recycle === request && canRecycle(request.item)) {
+                        dismiss()
+                        onRecycle(request.item, erase)
+                    }
+                }) {
+                    if (erase) Text("确认永久删除", color = MaterialTheme.colorScheme.error) else Text("确认恢复")
+                }
+            },
+            dismissButton = { TextButton(onClick = hapticAction(::dismiss)) { Text("取消") } },
+        )
+    }
+    if (state.checkBeforeRetry && draft == null && detail != null) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("请先核对云端条目") },
+            text = { Text(state.message.ifEmpty { "云端操作结果待核实，请同步后再查看。" }) },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.viewingEntry = null
+                    state.message = ""
+                    onSync()
+                }) { Text("返回并同步") }
+            },
         )
     }
     val snackbar = remember { SnackbarHostState() }
@@ -449,14 +501,16 @@ internal fun VaultWorkspace(
                     Box(Modifier.fillMaxSize().windowInsetsPadding(horizontal).clipToBounds()) {
                         VaultSheet(detail.takeUnless { split }, covered = draft != null) { shown, visible ->
                             key(shown.id) {
-                                VaultEntryDetails(shown, current?.folders?.get(shown.folderId).orEmpty(), body, visible)
+                                VaultEntryDetails(shown, current?.folders?.get(shown.folderId).orEmpty(), body, visible, state.busy) {
+                                    requestRecycle(shown, it)
+                                }
                             }
                         }
                         VaultSheet(draft) { shown, visible ->
                             fun editable() = if (visible) currentDraft(shown) else null
                             key(editor) {
                                 VaultEditor(shown, state.busy, state.message, state.checkBeforeRetry, body, visible,
-                                    controls = controls, canSave = visible && canSave,
+                                    controls = controls, canSave = visible && canSave, folders = current?.folders.orEmpty(),
                                     onChange = { update -> editable()?.let { state.draft = update(it) } },
                                     onSave = { if (visible) saveDraft() },
                                     onReview = { if (state.checkBeforeRetry && visible) requestConfirmation(trash = false) },
@@ -558,7 +612,10 @@ internal fun VaultWorkspace(
                                                 Text("选择条目查看详情", Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                         } else if (page == tab) {
-                                            key(detail.id) { VaultEntryDetails(detail, current?.folders?.get(detail.folderId).orEmpty(), body, draft == null) }
+                                            key(detail.id) {
+                                                VaultEntryDetails(detail, current?.folders?.get(detail.folderId).orEmpty(), body,
+                                                    draft == null, state.busy) { requestRecycle(detail, it) }
+                                            }
                                         }
                                     }
                                 }

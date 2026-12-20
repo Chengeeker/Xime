@@ -78,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kingzcheung.xime.keyboard.ToolbarButton
 import com.kingzcheung.xime.password.BitwardenOperation
+import com.kingzcheung.xime.password.BitwardenVerification
 import com.kingzcheung.xime.password.BitwardenVaultActivity
 import com.kingzcheung.xime.password.BitwardenVaultRepository
 import com.kingzcheung.xime.settings.SettingsPreferences
@@ -203,7 +204,10 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var server by remember { mutableStateOf(status.serverUrl) }
     var twoFactorCode by remember { mutableStateOf("") }
-    var needsTwoFactor by remember { mutableStateOf(false) }
+    var choices by remember { mutableStateOf(emptyList<BitwardenVerification>()) }
+    var verification by remember { mutableStateOf(BitwardenVerification.Authenticator) }
+    var reauthenticate by remember { mutableStateOf(false) }
+    val needsTwoFactor = choices.isNotEmpty()
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var disconnectConfirmation by remember { mutableStateOf(false) }
@@ -211,7 +215,8 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     fun clearCredentials() {
         password = ""
         twoFactorCode = ""
-        needsTwoFactor = false
+        choices = emptyList()
+        verification = BitwardenVerification.Authenticator
     }
 
     fun refreshAccount() {
@@ -221,6 +226,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
             status.configured != latest.configured || status.unlocked != latest.unlocked
         ) {
             clearCredentials()
+            reauthenticate = false
             email = latest.email
             server = latest.serverUrl
             disconnectConfirmation = false
@@ -253,11 +259,16 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                 when (result) {
                     is BitwardenOperation.Success -> {
                         clearCredentials()
+                        reauthenticate = false
                         if (status.unlocked) message = success
                     }
-                    BitwardenOperation.TwoFactorRequired -> {
-                        needsTwoFactor = true
-                        message = "请输入验证器中的二步验证码"
+                    is BitwardenOperation.TwoFactorRequired -> {
+                        if (result.methods.isNotEmpty()) {
+                            choices = result.methods
+                            if (verification !in choices) verification = choices.first()
+                        }
+                        twoFactorCode = ""
+                        message = result.message
                     }
                     is BitwardenOperation.Failure -> message = result.message
                 }
@@ -283,16 +294,29 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     }
     fun submit() {
         if (busy || password.isEmpty()) return
-        if (!status.configured && (email.isBlank() || (needsTwoFactor && twoFactorCode.isBlank()))) return
+        if ((!status.configured || reauthenticate) &&
+            (email.isBlank() || server.isBlank() || (needsTwoFactor && twoFactorCode.isBlank()))) return
         focus.clearFocus()
         val secret = password
-        if (status.configured) {
+        if (status.configured && !reauthenticate) {
             password = ""
             runOperation("已解锁") { BitwardenVaultRepository.unlock(appContext, secret) }
         } else {
             val code = twoFactorCode
             twoFactorCode = ""
-            runOperation("已连接") { BitwardenVaultRepository.connect(appContext, email, secret, server, code) }
+            val method = verification
+            runOperation("已连接") { BitwardenVaultRepository.connect(appContext, email, secret, server, code, method) }
+        }
+    }
+
+    fun sendVerification() {
+        if (busy || password.isEmpty() || !needsTwoFactor || verification == BitwardenVerification.Authenticator) return
+        focus.clearFocus()
+        val secret = password
+        val method = verification
+        twoFactorCode = ""
+        runOperation("") {
+            BitwardenVaultRepository.connect(appContext, email, secret, server, method = method, requestEmail = true)
         }
     }
 
@@ -344,7 +368,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                     SettingsSection("Bitwarden 账户") {
                         VaultTextInput {
                             Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 520.dp)) {
-                                if (status.configured) {
+                                if (status.configured && !reauthenticate) {
                                     VaultAccountSummary(status)
                                     if (!status.unlocked) {
                                         OutlinedTextField(
@@ -382,6 +406,15 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                             },
                                         )
                                     }
+                                    TextButton(
+                                        onClick = hapticAction {
+                                            clearCredentials()
+                                            reauthenticate = true
+                                            message = ""
+                                        },
+                                        enabled = !busy,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    ) { Text("重新登录当前账户") }
                                     SettingsItem(
                                         icon = Icons.Outlined.LinkOff,
                                         title = "断开账户",
@@ -394,6 +427,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                         onValueChange = { if (email != it && needsTwoFactor) clearCredentials(); email = it },
                                         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 16.dp, end = 16.dp).hapticTapFeedback(),
                                         label = { Text("Bitwarden 邮箱") },
+                                        readOnly = reauthenticate,
                                         singleLine = true,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                                         enabled = !busy,
@@ -410,6 +444,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                     )
                                     OutlinedTextField(
                                         value = server,
+                                        readOnly = reauthenticate,
                                         onValueChange = { if (server != it && needsTwoFactor) clearCredentials(); server = it },
                                         modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
                                         label = { Text("服务器地址") },
@@ -420,25 +455,61 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                         enabled = !busy,
                                     )
                                     if (needsTwoFactor) {
+                                        if (choices.size > 1) {
+                                            FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                choices.forEach { option ->
+                                                    androidx.compose.material3.FilterChip(
+                                                        selected = verification == option,
+                                                        enabled = !busy,
+                                                        label = { Text(option.label) },
+                                                        onClick = hapticAction {
+                                                            if (verification != option) {
+                                                                verification = option
+                                                                twoFactorCode = ""
+                                                                message = ""
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
                                         OutlinedTextField(
                                             value = twoFactorCode,
                                             onValueChange = { twoFactorCode = it },
                                             modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
-                                            label = { Text("验证器验证码") },
+                                            label = { Text(verification.label) },
                                             singleLine = true,
                                             visualTransformation = PasswordVisualTransformation(),
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                                             keyboardActions = KeyboardActions(onDone = { submit() }),
                                             enabled = !busy,
                                         )
+                                        if (verification != BitwardenVerification.Authenticator) {
+                                            TextButton(
+                                                onClick = hapticAction(::sendVerification),
+                                                enabled = !busy && password.isNotEmpty(),
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                            ) { Text(if (verification == BitwardenVerification.NewDevice) "重新发送新设备验证码" else "发送邮箱验证码") }
+                                        }
                                     }
                                     Button(
                                         onClick = hapticAction(::submit),
-                                        enabled = email.isNotBlank() && password.isNotEmpty() && (!needsTwoFactor || twoFactorCode.isNotBlank()) && !busy,
+                                        enabled = server.isNotBlank() && email.isNotBlank() && password.isNotEmpty() && (!needsTwoFactor || twoFactorCode.isNotBlank()) && !busy,
                                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                                     ) {
                                         if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp), strokeWidth = 2.dp)
-                                        Text(if (needsTwoFactor) "验证并连接" else "连接 Bitwarden")
+                                        Text(if (needsTwoFactor) "验证并连接" else if (reauthenticate) "重新登录" else "连接 Bitwarden")
+                                    }
+                                    if (reauthenticate || needsTwoFactor) {
+                                        TextButton(
+                                            onClick = hapticAction {
+                                                clearCredentials()
+                                                message = ""
+                                                reauthenticate = false
+                                            },
+                                            enabled = !busy,
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                        ) { Text(if (reauthenticate) "取消重新登录" else "返回登录") }
                                     }
                                 }
                             }

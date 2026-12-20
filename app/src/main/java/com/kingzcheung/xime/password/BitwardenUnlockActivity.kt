@@ -124,7 +124,7 @@ private fun BitwardenUnlockScreen(onUnlocked: () -> Unit, onCancel: () -> Unit) 
                                 when (val result = BitwardenVaultRepository.unlock(context, value)) {
                                     is BitwardenOperation.Success -> ready = true
                                     is BitwardenOperation.Failure -> error = result.message
-                                    BitwardenOperation.TwoFactorRequired -> error = "请在 Xime 密码管理中完成账户验证"
+                                    is BitwardenOperation.TwoFactorRequired -> error = "请在 Xime 密码管理中完成账户验证"
                                 }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled

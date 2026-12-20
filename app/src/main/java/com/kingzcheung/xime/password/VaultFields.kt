@@ -49,7 +49,7 @@ internal fun VaultTextInput(content: @Composable () -> Unit) {
     }
 }
 
-private val secretFields = setOf("password", "totp", "number", "code", "ssn", "passportNumber", "licenseNumber", "notes")
+private val secretFields = BitwardenEntryCodec.sensitiveNames + "notes"
 
 @Composable
 private fun FieldsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -74,7 +74,9 @@ private fun EntryFields(padding: PaddingValues, content: androidx.compose.founda
 }
 
 @Composable
-internal fun VaultEntryDetails(entry: BitwardenVaultEntry, folder: String, padding: PaddingValues, active: Boolean = true) {
+internal fun VaultEntryDetails(entry: BitwardenVaultEntry, folder: String, padding: PaddingValues, active: Boolean = true,
+    busy: Boolean = false, onRecycle: (Boolean) -> Unit = {},
+) {
     val type = BitwardenEntryCodec.typeNames[entry.type] ?: "其他类型"
     var revealed by remember(entry.id, entry.revision, active) { mutableStateOf<String?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { revealed = null }
@@ -89,6 +91,21 @@ internal fun VaultEntryDetails(entry: BitwardenVaultEntry, folder: String, paddi
                 }
                 if (entry.favorite) Icon(Icons.Outlined.Star, "已收藏", tint = MaterialTheme.colorScheme.primary)
             }
+        }
+        if (entry.deleted && entry.canManageTrash) {
+            item {
+                VaultCard {
+                    Text("恢复后会回到原来的分类。永久删除会从所有同步设备移除此条目，无法撤销。",
+                        Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = hapticAction { onRecycle(false) }, enabled = active && !busy,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("恢复条目") }
+                    TextButton(onClick = hapticAction { onRecycle(true) }, enabled = active && !busy,
+                        modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+                        Text("永久删除", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            return@EntryFields
         }
         if (entry.unavailableReason.isNotEmpty()) {
             item { Text(entry.unavailableReason, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -179,6 +196,7 @@ internal fun VaultEditor(
     onSave: () -> Unit,
     onReview: () -> Unit,
     onTrash: () -> Unit,
+    folders: Map<String, String> = emptyMap(),
 ) {
     var revealed by controls.revealed
     var replace by controls.replace
@@ -240,6 +258,25 @@ internal fun VaultEditor(
                 }
             }
         }
+        if (folders.isNotEmpty()) item {
+            var open by remember { mutableStateOf(false) }
+            val name = if (draft.folderId.isEmpty()) "无文件夹" else folders[draft.folderId] ?: "原文件夹"
+            VaultCard {
+                TextButton(onClick = hapticAction { open = true }, enabled = editable,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp)) {
+                    Text("文件夹", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
+                    Text(name, Modifier.weight(1f, fill = false), maxLines = 2)
+                }
+                DropdownMenu(expanded = open && editable, onDismissRequest = { open = false }) {
+                    (listOf("" to "无文件夹") + folders.toList().sortedBy { it.second }).forEach { (id, label) ->
+                        DropdownMenuItem(text = { Text(label.ifBlank { "未命名文件夹" }) }, onClick = hapticAction {
+                            open = false
+                            onChange { it.copy(folderId = id) }
+                        })
+                    }
+                }
+            }
+        }
         val fields = BitwardenEntryCodec.fields[draft.type].orEmpty()
         if (fields.isNotEmpty()) item {
             FieldsGroup("${BitwardenEntryCodec.typeNames[draft.type]}信息") {
@@ -247,7 +284,8 @@ internal fun VaultEditor(
                 fields.forEach { (field, label) ->
                     key(draft.type, field) {
                         val value = draft.values[field].orEmpty()
-                        EntryInput(label, value, editable, secret = field in secretFields, revealed = revealed == field,
+                        EntryInput(label, value, editable, multiline = field == "privateKey",
+                            secret = field in secretFields, revealed = revealed == field,
                             onToggle = { toggle(field) }) {
                             if (field == "password") replace = false
                             onChange { current -> current.copy(values = current.values + (field to it)) }

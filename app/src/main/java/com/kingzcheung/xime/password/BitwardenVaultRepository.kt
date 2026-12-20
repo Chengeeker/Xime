@@ -13,7 +13,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import okhttp3.FormBody
+import com.kingzcheung.xime.password.BitwardenLogin.Endpoints
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,6 +29,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -66,7 +70,10 @@ internal object BitwardenHostMatcher {
 
 sealed interface BitwardenOperation {
     data class Success(val itemCount: Int) : BitwardenOperation
-    data object TwoFactorRequired : BitwardenOperation
+    data class TwoFactorRequired(
+        val methods: List<BitwardenVerification>,
+        val message: String,
+    ) : BitwardenOperation
     data class Failure(
         val message: String,
         val applied: Boolean = false,
@@ -74,20 +81,148 @@ sealed interface BitwardenOperation {
     ) : BitwardenOperation
 }
 
+internal enum class VaultMutation { Save, Trash, Restore, DeletePermanently }
+
+internal class VaultChange(
+    val method: String,
+    val path: String,
+    val body: JSONObject? = null,
+)
+
+internal object VaultWrite {
+    fun validId(id: String): Boolean =
+        id.length == 36 && runCatching { UUID.fromString(id).toString().equals(id, ignoreCase = true) }.getOrDefault(false)
+
+    private fun sameRevision(first: String, second: String): Boolean =
+        first.isNotBlank() && second.isNotBlank() && (first == second || runCatching {
+            Instant.parse(first) == Instant.parse(second)
+        }.getOrDefault(false))
+
+    fun validateRemote(entry: BitwardenVaultEntry, action: VaultMutation, remote: JSONObject) {
+        if (!validId(entry.id) || remote.stringOrEmpty("id") != entry.id ||
+            entry.type != remote.optInt("type") || !sameRevision(entry.revision, remote.stringOrEmpty("revisionDate")) ||
+            remote.isTrashed() != entry.deleted || !remote.isNull("archivedDate") || entry.archived) throw StaleVaultItem()
+        require(remote.isNull("organizationId") && remote.optInt("reprompt", 0) == 0)
+        require(remote.optBoolean("edit", true) && remote.optBoolean("viewPassword", true))
+        val permissions = remote.optJSONObject("permissions")
+        when (action) {
+            VaultMutation.Save -> require(!entry.deleted && entry.unavailableReason.isBlank())
+            VaultMutation.Trash -> require(!entry.deleted && entry.unavailableReason.isBlank() &&
+                permissions?.optBoolean("delete", true) != false)
+            VaultMutation.Restore -> require(entry.deleted && entry.canManageTrash &&
+                permissions?.optBoolean("restore", true) != false)
+            VaultMutation.DeletePermanently -> require(entry.deleted && entry.canManageTrash &&
+                permissions?.optBoolean("delete", true) != false)
+        }
+    }
+
+    fun prepare(
+        action: VaultMutation,
+        entry: BitwardenVaultEntry,
+        original: JSONObject?,
+        key: BitwardenCrypto.Key,
+        accountId: String,
+        keyId: String?,
+        modifyLogin: ((JSONObject, BitwardenCrypto.Key) -> Unit)? = null,
+    ): VaultChange {
+        require(validId(accountId) && entry.type in BitwardenEntryCodec.fields)
+        if (entry.id.isBlank()) {
+            require(entry.id.isEmpty() && action == VaultMutation.Save && original == null && entry.revision.isBlank())
+            require(!entry.deleted && !entry.archived && entry.unavailableReason.isBlank())
+        } else {
+            validateRemote(entry, action, requireNotNull(original))
+        }
+        val path = "/ciphers/${entry.id}"
+        return when (action) {
+            VaultMutation.Trash -> VaultChange("PUT", "$path/delete")
+            VaultMutation.Restore -> VaultChange("PUT", "$path/restore")
+            VaultMutation.DeletePermanently -> VaultChange("DELETE", path)
+            VaultMutation.Save -> {
+                val body = BitwardenEntryCodec.encodeForWrite(entry, original, key).put("encryptedFor", accountId)
+                if (!keyId.isNullOrBlank()) {
+                    require(keyId.matches(Regex("[0-9a-f]{32}")))
+                    body.put("encryptedByKeyId", keyId)
+                }
+                if (modifyLogin != null) {
+                    require(entry.type == 1)
+                    modifyLogin(body, key)
+                }
+                if (original == null) VaultChange("POST", "/ciphers", body) else VaultChange("PUT", path, body)
+            }
+        }
+    }
+
+    fun validateSync(
+        action: VaultMutation,
+        entry: BitwardenVaultEntry,
+        change: VaultChange,
+        receipt: JSONObject,
+        sync: JSONObject,
+        key: BitwardenCrypto.Key,
+    ) {
+        val responseId = receipt.stringOrEmpty("id")
+        if (responseId.isNotEmpty()) require(validId(responseId) && (entry.id.isEmpty() || responseId == entry.id))
+        val id = entry.id.ifEmpty { responseId }
+        val ciphers = sync.getJSONArray("ciphers")
+        // 空响应的新建条目只按本次随机生成的标题密文查找，不能拿同名旧条目充数。
+        val found = (0 until ciphers.length()).asSequence().map { ciphers.getJSONObject(it) }.filter {
+            if (id.isNotEmpty()) it.stringOrEmpty("id") == id
+            else it.stringOrEmpty("name") == change.body?.getString("name")
+        }.toList()
+        if (action == VaultMutation.DeletePermanently) {
+            require(id.isNotBlank() && found.isEmpty())
+            return
+        }
+        val result = found.single()
+        require(validId(result.getString("id")) && result.isNull("organizationId") && result.getInt("type") == entry.type)
+        require(result.isTrashed() == (action == VaultMutation.Trash))
+        if (action != VaultMutation.Save) return
+        val cipher = BitwardenEntryCodec.structured(result)
+        val sent = requireNotNull(change.body)
+        require(cipher.getString("name") == sent.getString("name"))
+        val readBack = requireNotNull(BitwardenEntryCodec.decode(cipher, key))
+        require(readBack.unavailableReason.isEmpty() && readBack.title == entry.title && readBack.notes == entry.notes)
+        require(entry.favorite == readBack.favorite && entry.folderId.equals(readBack.folderId, ignoreCase = true))
+        require(entry.values.all { (field, value) -> readBack.values[field] == value })
+        require(entry.uris.filter(String::isNotBlank).distinct() == readBack.uris)
+        val expected = sent.optJSONObject("login")?.optJSONArray("fido2Credentials")
+        val actual = cipher.optJSONObject("login")?.optJSONArray("fido2Credentials")
+        require((expected?.length() ?: 0) == (actual?.length() ?: 0))
+        if (expected != null && expected.length() > 0) {
+            requireNotNull(actual)
+            for (i in 0 until expected.length()) {
+                val before = expected.getJSONObject(i)
+                val after = actual.getJSONObject(i)
+                for (name in listOf("credentialId", "keyValue", "rpId", "userHandle", "counter")) {
+                    require(before.stringOrEmpty(name) == after.stringOrEmpty(name))
+                }
+            }
+        }
+    }
+}
+
+private class StaleVaultItem : Exception()
+
+
 object BitwardenVaultRepository {
     private const val PREFS = "xime_bitwarden_vault"
     private const val SYNC_FILE = "bitwarden-sync.enc"
     private const val CIPHER_ALIAS = "xime_bitwarden_vault_data"
     private const val MAX_SYNC_BYTES = 32 * 1024 * 1024
     private const val KDF_PBKDF2 = 0
-    private const val KDF_ARGON2ID = 1
 
     private val http by lazy {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
+    }
+
+    private val mutationHttp by lazy {
+        http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
     }
 
     @Volatile private var sessionKey: Key? = null
@@ -122,6 +257,8 @@ object BitwardenVaultRepository {
         password: String,
         serverUrl: String,
         twoFactorCode: String = "",
+        method: BitwardenVerification = BitwardenVerification.Authenticator,
+        requestEmail: Boolean = false,
     ): BitwardenOperation = vaultOperation {
         val generation = sessionGeneration
         if (email.isBlank() || password.isEmpty()) return@vaultOperation BitwardenOperation.Failure("请输入 Bitwarden 邮箱和主密码")
@@ -130,32 +267,66 @@ object BitwardenVaultRepository {
         var vaultKey: Key? = null
         try {
             val normalizedEmail = email.trim().lowercase(Locale.ENGLISH)
-            val endpoints = endpoints(serverUrl)
-            val prelogin = prelogin(endpoints.identity, normalizedEmail)
-            val kdf = prelogin.optInt("kdf", KDF_PBKDF2)
-            val iterations = prelogin.optInt("kdfIterations", 600_000)
-            val memory = prelogin.optInt("kdfMemory", 64)
-            val parallelism = prelogin.optInt("kdfParallelism", 4)
-            if (kdf != KDF_PBKDF2 && kdf != KDF_ARGON2ID) return@vaultOperation BitwardenOperation.Failure("当前账号使用了不支持的 Bitwarden 密钥派生方式")
-
-            masterBytes = BitwardenCrypto.deriveMasterKey(password, normalizedEmail, kdf, iterations, memory, parallelism)
+            val endpoints = runCatching { endpoints(serverUrl) }.getOrNull()
+                ?: return@vaultOperation BitwardenOperation.Failure("请使用正确的 Bitwarden HTTPS 服务地址。")
+            val existing = status(context)
+            if (existing.configured &&
+                !BitwardenLogin.sameAccount(existing.email, existing.serverUrl, normalizedEmail, endpoints)) {
+                return@vaultOperation BitwardenOperation.Failure("重新登录必须使用原账户和原服务器。")
+            }
+            val params = try {
+                BitwardenLogin.kdf(prelogin(endpoints.identity, normalizedEmail))
+            } catch (error: IOException) {
+                throw error
+            } catch (_: IllegalArgumentException) {
+                return@vaultOperation BitwardenOperation.Failure("服务器未提供可用的密码派生参数，请检查地址和服务版本。")
+            }
+            masterBytes = BitwardenCrypto.deriveMasterKey(
+                password, normalizedEmail, params.type, params.iterations, params.memory, params.parallelism, params.salt,
+            )
+            val hash = BitwardenCrypto.derivePasswordHash(masterBytes, password)
+            val device = deviceId(context)
+            currentCoroutineContext().ensureActive()
+            if (requestEmail) {
+                val request = BitwardenLogin.sendCode(endpoints, device, normalizedEmail, hash, method)
+                val (code, _) = post(request)
+                if (code !in 200..299) return@vaultOperation BitwardenOperation.Failure(
+                    if (code == 429) "验证码请求过于频繁，请稍后再试。"
+                    else "未能发送验证码（HTTP $code），请核对登录信息或重新登录。",
+                )
+                return@vaultOperation BitwardenOperation.TwoFactorRequired(emptyList(), "已请求发送验证码，请查收邮件。")
+            }
+            val (code, body) = post(BitwardenLogin.signIn(endpoints, device, normalizedEmail, hash, twoFactorCode, method))
+            if (code != 200) return@vaultOperation BitwardenLogin.rejected(
+                code, body, method.takeIf { twoFactorCode.isNotBlank() },
+            )
+            val token = JSONObject(body)
+            if (token.optBoolean("ForcePasswordReset") || token.optBoolean("forcePasswordReset")) {
+                return@vaultOperation BitwardenOperation.Failure("账户要求重置主密码，请先在 Bitwarden 网页保险库完成重置。")
+            }
             masterKey = BitwardenCrypto.stretch(masterBytes)
-            val authResponse = authenticate(context, endpoints, normalizedEmail, BitwardenCrypto.derivePasswordHash(masterBytes, password), twoFactorCode)
-            if (authResponse.second && twoFactorCode.isBlank()) return@vaultOperation BitwardenOperation.TwoFactorRequired
-            val token = authResponse.first ?: return@vaultOperation BitwardenOperation.Failure("Bitwarden 登录失败，请检查账号、主密码或验证码")
-            val encryptedKey = token.stringOrEmpty("Key", token.stringOrEmpty("key", ""))
+            val encryptedKey = encryptedAccountKey(token)
             if (encryptedKey.isBlank()) return@vaultOperation BitwardenOperation.Failure("Bitwarden 登录响应缺少保险库密钥")
             vaultKey = BitwardenCrypto.decryptUserKey(encryptedKey, masterKey)
             val syncJson = requestSync(endpoints, token.stringOrEmpty("access_token"))
+            val previousId = if (existing.configured) {
+                JSONObject(readSync(context)).getJSONObject("profile").getString("id")
+            } else null
+            if (!BitwardenLogin.matchesProfile(syncJson, previousId, normalizedEmail, encryptedKey)) {
+                return@vaultOperation BitwardenOperation.Failure("同步账户或密钥与登录结果不一致，未替换本机密码库。")
+            }
             val items = decodeItems(syncJson, vaultKey)
+            currentCoroutineContext().ensureActive()
             synchronized(this) {
                 check(generation == sessionGeneration) { "Vault was locked" }
-                persist(context, normalizedEmail, endpoints.server, kdf, iterations, memory, parallelism, encryptedKey, token, syncJson, items.size)
+                persist(context, normalizedEmail, endpoints.server, params, encryptedKey, token, syncJson, items.size)
                 rememberSession(context, vaultKey)
                 replaceSession(vaultKey, items, syncJson)
             }
             vaultKey = null
             BitwardenOperation.Success(countVaultItems(syncJson))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: BitwardenHttpException) {
             BitwardenOperation.Failure("Bitwarden ${error.stage}请求失败（HTTP ${error.statusCode}），请检查服务器地址和服务版本。")
         } catch (_: UnknownHostException) {
@@ -175,6 +346,16 @@ object BitwardenVaultRepository {
         }
     }
 
+    internal fun encryptedAccountKey(token: JSONObject): String {
+        val legacy = token.stringOrEmpty("Key", token.stringOrEmpty("key"))
+        if (legacy.isNotBlank()) return legacy
+        val options = token.optJSONObject("UserDecryptionOptions") ?: token.optJSONObject("userDecryptionOptions")
+        val unlock = options?.optJSONObject("MasterPasswordUnlock") ?: options?.optJSONObject("masterPasswordUnlock")
+            ?: return ""
+        return unlock.stringOrEmpty("MasterKeyEncryptedUserKey", unlock.stringOrEmpty("masterKeyEncryptedUserKey"))
+            .ifBlank { unlock.stringOrEmpty("masterKeyWrappedUserKey") }
+    }
+
     suspend fun unlock(context: Context, password: String): BitwardenOperation = vaultOperation {
         val generation = sessionGeneration
         if (password.isEmpty()) return@vaultOperation BitwardenOperation.Failure("请输入 Bitwarden 主密码")
@@ -191,6 +372,7 @@ object BitwardenVaultRepository {
                 prefs.getInt("iterations", 600_000),
                 prefs.getInt("memory", 64),
                 prefs.getInt("parallelism", 4),
+                prefs.getString("kdf_salt", null),
             )
             masterKey = BitwardenCrypto.stretch(masterBytes)
             vaultKey = BitwardenCrypto.decryptUserKey(prefs.getString("key_cipher", "") ?: "", masterKey)
@@ -220,17 +402,14 @@ object BitwardenVaultRepository {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val server = prefs.getString("server", null) ?: return@vaultOperation BitwardenOperation.Failure("Bitwarden 账户未配置")
             val endpoints = endpoints(server)
-            var accessToken = decryptPref(prefs.getString("access_token", null))
-            var refreshToken = decryptPref(prefs.getString("refresh_token", null))
-            if (accessToken.isNullOrBlank() || prefs.getLong("expires_at", 0) <= System.currentTimeMillis() + 60_000) {
-                if (refreshToken.isNullOrBlank()) return@vaultOperation BitwardenOperation.Failure("登录已过期，请重新登录 Bitwarden")
-                val refreshed = refresh(endpoints, refreshToken)
-                    ?: return@vaultOperation BitwardenOperation.Failure("Bitwarden 登录已过期，请重新连接账户")
-                accessToken = refreshed.stringOrEmpty("access_token")
-                refreshToken = refreshed.stringOrEmpty("refresh_token", refreshToken)
-                saveTokens(context, refreshed, accessToken, refreshToken)
-            }
+            val accessToken = accessToken(context, endpoints)
             val syncJson = requestSync(endpoints, accessToken)
+            val previous = sessionSync ?: return@vaultOperation BitwardenOperation.Failure("请先解锁密码库")
+            val previousId = JSONObject(previous).getJSONObject("profile").getString("id")
+            if (!BitwardenLogin.matchesProfile(syncJson, previousId, prefs.getString("email", "").orEmpty(),
+                    prefs.getString("key_cipher", "").orEmpty())) {
+                return@vaultOperation BitwardenOperation.Failure("账户信息或密钥已变化，请重新登录。原本地密码库已保留。")
+            }
             val items = decodeItems(syncJson, key)
             synchronized(this) {
                 check(sessionKey === originalKey) { "Vault was locked" }
@@ -243,6 +422,9 @@ object BitwardenVaultRepository {
                 replaceSession(originalKey, items, syncJson)
             }
             BitwardenOperation.Success(countVaultItems(syncJson))
+        } catch (error: BitwardenHttpException) {
+            BitwardenOperation.Failure(if (error.statusCode == 401) "登录已过期，请在密码管理中重新登录。"
+                else "Bitwarden 同步失败（HTTP ${error.statusCode}），请稍后重试。")
         } catch (_: Exception) {
             BitwardenOperation.Failure("Bitwarden 同步失败。请检查网络或重新登录账户。")
         } finally { key.clear() }
@@ -358,66 +540,115 @@ object BitwardenVaultRepository {
         } finally { snapshot.second.clear() }
     }
 
-    internal suspend fun saveEntry(context: Context, entry: BitwardenVaultEntry): BitwardenOperation =
-        mutateEntry(context, entry, trash = false)
+    internal suspend fun saveEntry(
+        context: Context,
+        entry: BitwardenVaultEntry,
+        expectedSessionId: Long = sessionId.value,
+        modifyLogin: ((JSONObject, Key) -> Unit)? = null,
+    ): BitwardenOperation = mutateEntry(context, entry, VaultMutation.Save, expectedSessionId, modifyLogin)
 
-    internal suspend fun trashEntry(context: Context, entry: BitwardenVaultEntry): BitwardenOperation =
-        mutateEntry(context, entry, trash = true)
+    internal suspend fun trashEntry(
+        context: Context,
+        entry: BitwardenVaultEntry,
+        expectedSessionId: Long = sessionId.value,
+    ): BitwardenOperation = mutateEntry(context, entry, VaultMutation.Trash, expectedSessionId)
 
-    private suspend fun mutateEntry(context: Context, entry: BitwardenVaultEntry, trash: Boolean): BitwardenOperation = vaultOperation {
-        val originalKey = sessionKey ?: return@vaultOperation BitwardenOperation.Failure("请先解锁保险库")
-        val key = synchronized(this) { Key(originalKey.encryption.copyOf(), originalKey.mac.copyOf()) }
+    internal suspend fun restoreEntry(
+        context: Context,
+        entry: BitwardenVaultEntry,
+        expectedSessionId: Long = sessionId.value,
+    ): BitwardenOperation = mutateEntry(context, entry, VaultMutation.Restore, expectedSessionId)
+
+    internal suspend fun deletePermanently(
+        context: Context,
+        entry: BitwardenVaultEntry,
+        expectedSessionId: Long = sessionId.value,
+    ): BitwardenOperation = mutateEntry(context, entry, VaultMutation.DeletePermanently, expectedSessionId)
+
+    private suspend fun mutateEntry(
+        context: Context,
+        entry: BitwardenVaultEntry,
+        action: VaultMutation,
+        expectedSessionId: Long,
+        modifyLogin: ((JSONObject, Key) -> Unit)? = null,
+    ): BitwardenOperation = vaultOperation {
+        val (originalKey, key, current) = synchronized(this) {
+            val active = sessionKey
+            val cached = sessionSync
+            if (sessionId.value != expectedSessionId || active == null || cached == null) {
+                return@vaultOperation BitwardenOperation.Failure("密码库已锁定或账户已切换，请重新打开条目。")
+            }
+            Triple(active, Key(active.encryption.copyOf(), active.mac.copyOf()), cached)
+        }
         var applied = false
         var sent = false
         try {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val endpoints = endpoints(prefs.getString("server", "").orEmpty())
+            val snapshot = JSONObject(current)
+            val accountId = snapshot.getJSONObject("profile").getString("id")
+            val decryption = snapshot.optJSONObject("userDecryption")
+            val keyId = decryption?.stringOrEmpty("userKeyId")?.ifBlank {
+                decryption.optJSONObject("masterPasswordUnlock")?.stringOrEmpty("containedKeyId")
+            }
             val token = accessToken(context, endpoints)
             val profile = authorizedJson(endpoints.api + "/accounts/profile", token)
-            if (profile.stringOrEmpty("key").isBlank() || profile.stringOrEmpty("key") != prefs.getString("key_cipher", "")) {
-                return@vaultOperation BitwardenOperation.Failure("账户加密密钥已变化，请重新连接账户后再保存。编辑内容尚未上传。")
+            val encryptedKey = prefs.getString("key_cipher", "")
+            if (profile.stringOrEmpty("id") != accountId || profile.stringOrEmpty("key").isBlank() ||
+                profile.stringOrEmpty("key") != encryptedKey) {
+                return@vaultOperation BitwardenOperation.Failure("账户或加密密钥已变化，请重新连接账户。修改尚未上传。")
             }
             val original = if (entry.id.isEmpty()) null else {
-                UUID.fromString(entry.id)
+                require(VaultWrite.validId(entry.id))
+                val cached = snapshot.getJSONArray("ciphers")
+                val previous = (0 until cached.length()).asSequence().map { cached.getJSONObject(it) }
+                    .firstOrNull { it.stringOrEmpty("id") == entry.id } ?: throw StaleVaultItem()
+                VaultWrite.validateRemote(entry, action, previous)
                 val remote = authorizedJson(endpoints.api + "/ciphers/${entry.id}", token)
-                if (entry.revision.isBlank() || remote.stringOrEmpty("revisionDate") != entry.revision) {
-                    return@vaultOperation BitwardenOperation.Failure("条目已被其他客户端修改，请返回列表同步后重新编辑。当前编辑内容尚未保存。")
-                }
-                require(remote.isNull("organizationId") && remote.optInt("reprompt", 0) == 0)
-                remote
+                VaultWrite.validateRemote(entry, action, remote)
+                val fresh = BitwardenEntryCodec.structured(remote)
+                if (fresh.stringOrEmpty("key") != previous.stringOrEmpty("key") ||
+                    fresh.getString("name") != BitwardenEntryCodec.structured(previous).getString("name")) throw StaleVaultItem()
+                fresh
             }
-            val body = if (trash) {
-                require(original != null)
-                "{}"
-            } else BitwardenEntryCodec.encode(entry, original, key).put("encryptedFor", profile.getString("id")).toString()
-            check(sessionKey === originalKey) { "Vault was locked" }
-            val path = if (entry.id.isEmpty()) "/ciphers" else "/ciphers/${entry.id}${if (trash) "/delete" else ""}"
+            val change = VaultWrite.prepare(action, entry, original, key, accountId, keyId, modifyLogin)
+            val request = writeRequest(endpoints.api + change.path, token, change.method, change.body?.toString())
+            check(sessionKey === originalKey && sessionId.value == expectedSessionId)
             sent = true
-            authorizedJson(endpoints.api + path, token, if (entry.id.isEmpty()) "POST" else "PUT", body)
+            val receipt = executeVaultRequest(request)
             applied = true
             val syncJson = requestSync(endpoints, token)
+            val sync = JSONObject(syncJson)
+            val updated = sync.getJSONObject("profile")
+            require(updated.getString("id") == accountId && updated.stringOrEmpty("key") == encryptedKey)
+            VaultWrite.validateSync(action, entry, change, receipt, sync, key)
             val items = decodeItems(syncJson, key)
             synchronized(this) {
-                if (sessionKey !== originalKey) return@synchronized
+                check(sessionKey === originalKey && sessionId.value == expectedSessionId)
                 writeSync(context, syncJson)
                 prefs.edit().putLong("last_sync", System.currentTimeMillis()).apply()
                 saveCounts(context, syncJson, items.size)
                 replaceSession(originalKey, items, syncJson)
             }
             BitwardenOperation.Success(countVaultItems(syncJson))
+        } catch (_: StaleVaultItem) {
+            BitwardenOperation.Failure("条目已变更，请返回列表同步后再操作。本次修改尚未提交。")
         } catch (error: BitwardenHttpException) {
-            BitwardenOperation.Failure(if (applied) "云端已保存，但本机刷新失败，请同步后检查，不要重复新增。" else when (error.statusCode) {
+            if (applied) BitwardenOperation.Failure("云端已接受操作，但本机刷新失败。请先同步检查。", applied = true)
+            else if (sent && error.statusCode >= 500) {
+                BitwardenOperation.Failure("服务器返回异常，操作结果未确认。请先同步检查，避免重复提交。", uncertain = true)
+            } else BitwardenOperation.Failure(when (error.statusCode) {
                 401 -> "Bitwarden 登录已过期，请重新连接账户。"
-                409 -> "云端条目已发生变化，请同步后重新编辑。"
+                404, 409, 412 -> "云端条目已发生变化，请同步后重新检查。"
                 403 -> "当前账户无权修改此条目。"
-                else -> "Bitwarden 保存失败（HTTP ${error.statusCode}），编辑内容已保留。"
-            }, applied = applied, uncertain = !applied && sent && error.statusCode >= 500)
+                else -> "Bitwarden 操作失败（HTTP ${error.statusCode}），请检查服务版本和条目格式。"
+            })
         } catch (error: Exception) {
             when {
-                applied -> BitwardenOperation.Failure("云端已保存，但本机刷新失败。请先同步检查。", applied = true)
-                sent -> BitwardenOperation.Failure("保存结果未确认。请返回列表同步检查，避免重复新增。", uncertain = true)
+                applied -> BitwardenOperation.Failure("服务器已接受操作，但未通过同步核对。请先同步检查，避免重复提交。", applied = true)
+                sent -> BitwardenOperation.Failure("操作结果未确认。请返回列表同步检查，避免重复提交。", uncertain = true)
                 error is IOException -> BitwardenOperation.Failure("连接失败，尚未提交更改。请检查网络。")
-                else -> BitwardenOperation.Failure("未能保存条目，请检查数据格式和长度。编辑内容已保留。")
+                else -> BitwardenOperation.Failure("未能提交条目，请检查当前状态、数据格式和长度。")
             }
         } finally { key.clear() }
     }
@@ -427,24 +658,45 @@ object BitwardenVaultRepository {
         val token = decryptPref(prefs.getString("access_token", null))
         if (!token.isNullOrBlank() && prefs.getLong("expires_at", 0) > System.currentTimeMillis() + 60_000) return token
         val refreshToken = decryptPref(prefs.getString("refresh_token", null)) ?: throw BitwardenHttpException("登录", 401)
-        val refreshed = refresh(endpoints, refreshToken) ?: throw BitwardenHttpException("登录", 401)
+        val refreshRequest = BitwardenLogin.refresh(endpoints, refreshToken, prefs.getString("client_id", null))
+        val (status, body) = post(refreshRequest)
+        if (status !in 200..299) throw BitwardenHttpException("登录", if (status == 400) 401 else status)
+        val refreshed = JSONObject(body)
         val access = refreshed.getString("access_token")
         saveTokens(context, refreshed, access, refreshed.stringOrEmpty("refresh_token", refreshToken))
         return access
     }
 
-    private fun authorizedJson(url: String, token: String, method: String = "GET", json: String? = null): JSONObject {
-        val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
-            .header("Cache-Control", "no-store")
-            .header("Bitwarden-Client-Name", "web").header("Bitwarden-Client-Version", "2026.10.13")
-            .method(method, json?.toRequestBody("application/json".toMediaType())).build()
-        http.newCall(request).execute().use { response ->
+    private fun authorizedJson(url: String, token: String): JSONObject =
+        executeVaultRequest(writeRequest(url, token, "GET", null))
+
+    internal fun writeRequest(url: String, token: String, method: String, json: String?): Request {
+        require(token.isNotBlank())
+        val body = when (method) {
+            "POST", "PUT" -> object : okhttp3.RequestBody() {
+                private val bytes = json.orEmpty().toByteArray()
+                override fun contentType() = if (json != null) "application/json".toMediaType() else null
+                override fun contentLength() = bytes.size.toLong()
+                override fun writeTo(sink: okio.BufferedSink) { sink.write(bytes) }
+                override fun isOneShot() = true
+            }
+            "DELETE", "GET" -> null
+            else -> error("Unsupported vault request")
+        }
+        return BitwardenLogin.headers(Request.Builder()).url(url).header("Authorization", "Bearer $token")
+            .method(method, body).build()
+    }
+
+    private fun executeVaultRequest(request: Request): JSONObject {
+        val client = if (request.method == "GET") http else mutationHttp
+        return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw BitwardenHttpException("条目管理", response.code)
-            val body = response.body?.string().orEmpty()
-            require(body.length <= MAX_SYNC_BYTES)
-            return if (body.isBlank()) JSONObject() else JSONObject(body)
+            parseVaultResponse(limitedBody(response, MAX_SYNC_BYTES))
         }
     }
+
+    internal fun parseVaultResponse(body: String): JSONObject =
+        if (body.isBlank() || body.trim() == "null") JSONObject() else JSONObject(body)
 
     private fun saveTokens(context: Context, token: JSONObject, accessToken: String, refreshToken: String?) {
         synchronized(this) {
@@ -458,54 +710,16 @@ object BitwardenVaultRepository {
         }
     }
 
-    private fun authenticate(context: Context, endpoints: Endpoints, email: String, hash: String, otp: String): Pair<JSONObject?, Boolean> {
-        val form = FormBody.Builder()
-            .add("grant_type", "password")
-            .add("username", email)
-            .add("password", hash)
-            .add("scope", "api offline_access")
-            .add("client_id", "desktop")
-            .add("deviceIdentifier", deviceId(context))
-            .add("deviceType", "8")
-            .add("deviceName", "Xime Android")
-            .apply {
-                if (otp.isNotBlank()) {
-                    add("twoFactorToken", otp.trim())
-                    add("twoFactorProvider", "0")
-                    add("twoFactorRemember", "0")
-                }
-            }
-            .build()
-        val response = post(endpoints.identity + "/connect/token", form, email)
-        if (response.first == 200) return JSONObject(response.second) to false
-        val challenge = response.second.contains("TwoFactorProviders", ignoreCase = true) ||
-            response.second.contains("twoFactorProviders", ignoreCase = true)
-        return null to challenge
-    }
-
-    private fun refresh(endpoints: Endpoints, refreshToken: String): JSONObject? {
-        val body = FormBody.Builder()
-            .add("grant_type", "refresh_token")
-            .add("refresh_token", refreshToken)
-            .add("client_id", "desktop")
-            .build()
-        val response = post(endpoints.identity + "/connect/token", body)
-        return if (response.first in 200..299) runCatching { JSONObject(response.second) }.getOrNull() else null
-    }
-
     private fun requestSync(endpoints: Endpoints, accessToken: String): String {
         require(accessToken.isNotBlank())
-        val request = Request.Builder()
+        val request = BitwardenLogin.headers(Request.Builder())
             .url(endpoints.api + "/sync?excludeDomains=true")
             .header("Authorization", "Bearer $accessToken")
-            .header("Bitwarden-Client-Name", "web")
-            .header("Bitwarden-Client-Version", "2026.10.13")
             .get()
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw BitwardenHttpException("保险库同步", response.code)
-            val text = response.body?.string() ?: throw IllegalStateException("Empty sync response")
-            require(text.toByteArray(StandardCharsets.UTF_8).size <= MAX_SYNC_BYTES) { "Sync response is too large" }
+            val text = limitedBody(response, MAX_SYNC_BYTES)
             val json = JSONObject(text)
             require(json.optJSONArray("ciphers") != null) { "Invalid sync response" }
             return text
@@ -513,32 +727,31 @@ object BitwardenVaultRepository {
     }
 
     private fun prelogin(identityEndpoint: String, email: String): JSONObject {
-        val request = preloginRequest(identityEndpoint, email)
-        http.newCall(request).execute().use { response ->
+        val legacy = preloginRequest(identityEndpoint, email)
+        val preferred = legacy.newBuilder().url("${legacy.url}/password").build()
+        http.newCall(preferred).execute().use { response ->
+            if (response.isSuccessful) return JSONObject(limitedBody(response))
+            if (response.code != 404 && response.code != 405) throw BitwardenHttpException("身份预登录", response.code)
+        }
+        http.newCall(legacy).execute().use { response ->
             if (!response.isSuccessful) throw BitwardenHttpException("身份预登录", response.code)
-            return JSONObject(response.body?.string() ?: throw IllegalStateException("Empty prelogin response"))
+            return JSONObject(limitedBody(response))
         }
     }
 
     internal fun preloginRequest(identityEndpoint: String, email: String): Request =
-        Request.Builder()
+        BitwardenLogin.headers(Request.Builder())
             .url("${identityEndpoint.trimEnd('/')}/accounts/prelogin")
-            .header("Cache-Control", "no-store")
             .post(JSONObject().put("email", email).toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-    private fun post(url: String, body: FormBody, email: String? = null): Pair<Int, String> {
-        val request = Request.Builder().url(url)
-            .header("Cache-Control", "no-store")
-            .header("Bitwarden-Client-Name", "web")
-            .header("Bitwarden-Client-Version", "2026.10.13")
-            .apply { if (email != null) header("Auth-Email", Base64.encodeToString(email.toByteArray(), Base64.NO_WRAP)) }
-            .post(body)
-            .build()
-        http.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            return response.code to text
-        }
+    private fun post(request: Request): Pair<Int, String> =
+        mutationHttp.newCall(request).execute().use { it.code to limitedBody(it) }
+
+    private fun limitedBody(response: okhttp3.Response, limit: Int = 1024 * 1024): String {
+        val body = response.body
+        require(body.contentLength() <= limit && !body.source().request(limit + 1L))
+        return body.string()
     }
 
     internal fun decodeItems(syncJson: String, userKey: Key): List<BitwardenLoginItem> {
@@ -550,24 +763,19 @@ object BitwardenVaultRepository {
             if (cipher.optInt("type", -1) != 1 || cipher.optBoolean("deleted", false) ||
                 !cipher.isNull("deletedDate") || !cipher.isNull("archivedDate") ||
                 cipher.optInt("reprompt", 0) != 0 || !cipher.isNull("organizationId")) continue
-            val login = cipher.optJSONObject("login") ?: continue
+            if (!cipher.optBoolean("viewPassword", true)) continue
             var itemKey: Key? = null
             try {
-                val encryptedItemKey = cipher.stringOrEmpty("key", "")
+                val readable = BitwardenEntryCodec.structured(cipher)
+                val login = readable.optJSONObject("login") ?: continue
+                val encryptedItemKey = readable.stringOrEmpty("key", "")
                 itemKey = if (encryptedItemKey.isNotBlank()) BitwardenCrypto.decryptUserKey(encryptedItemKey, userKey) else userKey
                 val password = decryptField(login.stringOrEmpty("password", ""), itemKey)
                 if (password.isEmpty()) continue
                 val username = decryptField(login.stringOrEmpty("username", ""), itemKey)
-                val title = decryptField(cipher.stringOrEmpty("name", ""), itemKey).ifBlank { username.ifBlank { "登录" } }
-                val uris = mutableListOf<String>()
-                login.optJSONArray("uris")?.let { values ->
-                    for (uriIndex in 0 until values.length()) {
-                        val value = values.optJSONObject(uriIndex)?.stringOrEmpty("uri", "").orEmpty()
-                        if (value.isNotBlank()) uris += decryptField(value, itemKey)
-                    }
-                }
-                if (uris.isEmpty()) login.stringOrEmpty("uri", "").takeIf(String::isNotBlank)?.let { uris += decryptField(it, itemKey) }
-                items += BitwardenLoginItem(cipher.stringOrEmpty("id", index.toString()), title, username, password, uris.distinct())
+                val title = decryptField(readable.stringOrEmpty("name"), itemKey).ifBlank { username.ifBlank { "登录" } }
+                val uris = BitwardenEntryCodec.readUris(login, itemKey, forFill = true, requireChecksum = itemKey !== userKey)
+                items += BitwardenLoginItem(cipher.stringOrEmpty("id", index.toString()), title, username, password, uris)
             } catch (_: Exception) {
                 // Invalid, organization-only, or unsupported cipher entries are omitted from Autofill.
             } finally {
@@ -578,7 +786,7 @@ object BitwardenVaultRepository {
     }
 
     private fun decryptField(value: String, key: Key): String =
-        if (value.isEmpty() || !BitwardenCrypto.looksEncrypted(value)) value else BitwardenCrypto.decryptString(value, key)
+        if (value.isEmpty()) "" else BitwardenCrypto.decryptString(value, key)
 
     private fun writeSync(context: Context, syncJson: String) {
         val plain = syncJson.toByteArray(StandardCharsets.UTF_8)
@@ -658,10 +866,7 @@ object BitwardenVaultRepository {
         context: Context,
         email: String,
         server: String,
-        kdf: Int,
-        iterations: Int,
-        memory: Int,
-        parallelism: Int,
+        params: BitwardenLogin.Kdf,
         keyCipher: String,
         token: JSONObject,
         syncJson: String,
@@ -674,10 +879,12 @@ object BitwardenVaultRepository {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("email", email)
             .putString("server", server)
-            .putInt("kdf", kdf)
-            .putInt("iterations", iterations)
-            .putInt("memory", memory)
-            .putInt("parallelism", parallelism)
+            .putString("client_id", BitwardenLogin.MOBILE)
+            .putInt("kdf", params.type)
+            .putInt("iterations", params.iterations)
+            .putInt("memory", params.memory)
+            .putInt("parallelism", params.parallelism)
+            .putString("kdf_salt", params.salt)
             .putString("key_cipher", keyCipher)
             .putString("access_token", encryptPref(accessToken))
             .putString("refresh_token", encryptPref(refreshToken))
@@ -690,30 +897,7 @@ object BitwardenVaultRepository {
             .also { check(it) { "Could not save Bitwarden account state" } }
     }
 
-    private fun endpoints(raw: String): Endpoints {
-        val uri = URI(raw.trim().trimEnd('/'))
-        require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank()) { "Bitwarden server must use HTTPS" }
-        val host = uri.host.lowercase(Locale.ROOT)
-        if (host.endsWith(".bitwarden.com") || host == "bitwarden.com") {
-            return Endpoints("https://identity.bitwarden.com", "https://api.bitwarden.com", "https://vault.bitwarden.com")
-        }
-        if (host.endsWith(".bitwarden.eu") || host == "bitwarden.eu") {
-            return Endpoints("https://identity.bitwarden.eu", "https://api.bitwarden.eu", "https://vault.bitwarden.eu")
-        }
-        val origin = "https://${uri.rawAuthority}"
-        val path = uri.path.trimEnd('/')
-        val identity = when {
-            path.endsWith("/identity") -> origin + path
-            path.endsWith("/api") -> origin + path.removeSuffix("/api") + "/identity"
-            else -> origin + path + "/identity"
-        }
-        val api = when {
-            path.endsWith("/api") -> origin + path
-            path.endsWith("/identity") -> origin + path.removeSuffix("/identity") + "/api"
-            else -> origin + path + "/api"
-        }
-        return Endpoints(identity.trimEnd('/'), api.trimEnd('/'), origin + path)
-    }
+    private fun endpoints(raw: String): Endpoints = BitwardenLogin.endpoints(raw)
 
     private fun normalizeHost(value: String): String = runCatching {
         val trimmed = value.trim().lowercase(Locale.ROOT)
@@ -731,8 +915,6 @@ object BitwardenVaultRepository {
             if (changed) sessionChanges.value++
         }
     }
-
-    private data class Endpoints(val identity: String, val api: String, val server: String)
 
     private class BitwardenHttpException(val stage: String, val statusCode: Int) : IOException()
 }
