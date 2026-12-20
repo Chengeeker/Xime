@@ -149,6 +149,7 @@ internal object CredentialEntries {
             is BeginCreatePublicKeyCredentialRequest -> {
                 val creation = runCatching { BitwardenPasskeys.parseCreate(request.requestJson, source?.webHost) }
                     .getOrNull() ?: return result.build()
+                if (CredentialOrigins.isVaultRegistration(creation.rpId, source?.webHost, status.serverUrl)) return result.build()
                 if (source != null && !CredentialOrigins.accepts(source, creation.rpId, request.clientDataHash)) return result.build()
                 CredentialTicket(CredentialAction.SaveKey, status.email, status.serverUrl, source, request.requestJson)
             }

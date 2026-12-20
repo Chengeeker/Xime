@@ -837,6 +837,9 @@ object BitwardenVaultRepository {
         target: BitwardenVaultEntry? = null,
     ): PasskeyResult {
         if (!userVerified) return PasskeyResult(BitwardenOperation.Failure("请先完成身份验证。"))
+        if (CredentialOrigins.isVaultRegistration(request.rpId, origin.takeIf { it.startsWith("https://") }?.let { URI(it).host },
+                status(context).serverUrl)
+        ) return PasskeyResult(BitwardenOperation.Failure("请将登录 Bitwarden 的通行密钥存放在其他验证器中。"))
         val entry = if (target == null) {
             BitwardenVaultEntry(
                 title = request.rpId,

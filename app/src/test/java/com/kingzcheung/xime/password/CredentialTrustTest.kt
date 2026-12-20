@@ -12,6 +12,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CredentialTrustTest {
+    @Test fun aVaultCannotBeTheOnlyWayToAccessItsOwnSignInKey() {
+        val server = "https://vault.example.org:9443/private/"
+        fun blocked(rp: String, host: String? = null) = CredentialOrigins.isVaultRegistration(rp, host, server)
+        assertTrue(blocked("bitwarden.com"))
+        assertTrue(blocked("VAULT.BITWARDEN.EU."))
+        assertTrue(blocked("vault.example.org"))
+        assertTrue(blocked("example.org", "vault.example.org"))
+        assertFalse(blocked("example.org", "mail.example.org"))
+        assertFalse(blocked("notbitwarden.com"))
+        assertFalse(blocked("bitwarden.com.example.org"))
+    }
+
     @org.junit.Test fun menuKeepsAllCredentialKindsAndProvidesOverflow() {
         val rows = (1..36).toList()
         val limited = credentialRows(rows, 31)

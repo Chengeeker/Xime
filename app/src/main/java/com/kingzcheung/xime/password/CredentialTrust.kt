@@ -104,6 +104,16 @@ internal object CredentialTrust {
 }
 
 internal object CredentialOrigins {
+    // The credential that opens the vault must remain available when the vault is locked.
+    fun isVaultRegistration(rpId: String, webHost: String?, serverUrl: String): Boolean {
+        val server = serverUrl.toHttpUrlOrNull()?.host?.trimEnd('.') ?: return true
+        return listOfNotNull(rpId, webHost).any { host ->
+            val normalized = host.trimEnd('.').lowercase(java.util.Locale.ROOT)
+            normalized == server || normalized == "bitwarden.com" || normalized.endsWith(".bitwarden.com") ||
+                normalized == "bitwarden.eu" || normalized.endsWith(".bitwarden.eu")
+        }
+    }
+
     private val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+")
 

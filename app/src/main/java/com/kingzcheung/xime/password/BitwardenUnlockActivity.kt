@@ -193,6 +193,7 @@ abstract class CredentialRequestActivity(private val creating: Boolean) : Compon
                 val key = create?.callingRequest as? CreatePublicKeyCredentialRequest ?: return null
                 if (key.requestJson != ticket.options) return null
                 val options = BitwardenPasskeys.parseCreate(key.requestJson, source.webHost)
+                if (CredentialOrigins.isVaultRegistration(options.rpId, source.webHost, repo.status(this).serverUrl)) return null
                 val hash = key.clientDataHash?.copyOf()
                 if (CredentialTrust.passkey(caller, options.rpId, hash) != source) return null
                 CheckedCredential.NewKey(source, options, hash)
