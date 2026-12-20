@@ -13,6 +13,26 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Password
+import com.kingzcheung.xime.password.VaultTextInput
+import com.kingzcheung.xime.password.VaultTitleBar
+import com.kingzcheung.xime.password.VaultHeaderSurface
+import com.kingzcheung.xime.password.BitwardenVaultStatus
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -233,7 +253,7 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                 when (result) {
                     is BitwardenOperation.Success -> {
                         clearCredentials()
-                        if (status.unlocked) message = "$success · 保险库 ${status.itemCount} 条，登录 ${status.loginCount} 条"
+                        if (status.unlocked) message = success
                     }
                     BitwardenOperation.TwoFactorRequired -> {
                         needsTwoFactor = true
@@ -252,6 +272,29 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
         }
     }
 
+    val focus = LocalFocusManager.current
+    fun openVault(tab: Int) {
+        if (busy) return
+        focus.clearFocus()
+        clearCredentials()
+        context.startActivity(Intent(context, BitwardenVaultActivity::class.java)
+            .putExtra(BitwardenVaultActivity.EXTRA_TAB, tab))
+    }
+    fun submit() {
+        if (busy || password.isEmpty()) return
+        if (!status.configured && (email.isBlank() || (needsTwoFactor && twoFactorCode.isBlank()))) return
+        focus.clearFocus()
+        val secret = password
+        if (status.configured) {
+            password = ""
+            runOperation("已解锁") { BitwardenVaultRepository.unlock(appContext, secret) }
+        } else {
+            val code = twoFactorCode
+            twoFactorCode = ""
+            runOperation("已连接") { BitwardenVaultRepository.connect(appContext, email, secret, server, code) }
+        }
+    }
+
     fun openProviderSettings() {
         val intent = if (Build.VERSION.SDK_INT >= 35) {
             Intent(Settings.ACTION_CREDENTIAL_PROVIDER).setData(Uri.parse("package:${context.packageName}"))
@@ -263,179 +306,186 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
-        topBar = {
-            TopAppBar(
-                title = { Text("密码管理") },
-                navigationIcon = {
-                    IconButton(onClick = hapticAction(onBack)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                ),
-            )
-        },
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = { VaultHeaderSurface { VaultTitleBar("密码管理", onBack) {} } },
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                SettingsSection("工具栏") {
-                    SettingsToggleItem(
-                        icon = Icons.TwoTone.VpnKey,
-                        title = "显示密码管理按钮",
-                        subtitle = "在键盘顶栏手动打开当前会话的自动填充建议",
-                        checked = buttonVisible,
-                        onCheckedChange = { enabled ->
-                            val buttons = SettingsPreferences.getToolbarButtons(context).toMutableList()
-                            if (enabled && ToolbarButton.PASSWORDS.id !in buttons) buttons += ToolbarButton.PASSWORDS.id
-                            if (!enabled) buttons.removeAll { it == ToolbarButton.PASSWORDS.id }
-                            SettingsPreferences.setToolbarButtons(context, buttons)
-                            buttonVisible = enabled
-                        },
-                    )
-                }
-            }
-            item {
-                SettingsSection("Bitwarden 账户") {
-                    if (status.configured) {
-                        Text(
-                            "${status.email} · ${if (status.unlocked) "已解锁" else "已锁定"} · 保险库 ${status.itemCount} 条 / 登录 ${status.loginCount} 条 / 可自动填充 ${status.autofillCount} 条",
-                            modifier = Modifier.padding(16.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        if (!status.unlocked) {
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = { password = it },
-                                modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
-                                label = { Text("Bitwarden 主密码") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                                enabled = !busy,
-                            )
-                            Button(
-                                onClick = hapticAction(Button@ { runOperation("已解锁") { BitwardenVaultRepository.unlock(appContext, password) } }),
-                                enabled = password.isNotEmpty() && !busy,
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            ) { Text("解锁保险库") }
-                        } else {
-                            SettingsItem(
-                                icon = Icons.TwoTone.VpnKey,
-                                title = "打开保险库",
-                                subtitle = "搜索、新增、编辑登录、笔记、银行卡和身份",
-                                onClick = { context.startActivity(Intent(context, BitwardenVaultActivity::class.java)) },
-                                showArrow = true,
-                            )
-                            SettingsItem(
-                                icon = Icons.TwoTone.VpnKey,
-                                title = "立即同步",
-                                subtitle = "从 Bitwarden 账户获取最新的加密保险库",
-                                onClick = { runOperation("同步完成") { BitwardenVaultRepository.sync(appContext) } },
-                            )
-                            SettingsItem(
-                                icon = Icons.TwoTone.VpnKey,
-                                title = "锁定保险库",
-                                subtitle = "清除已解密凭据和记住的解锁状态；下次需要主密码",
-                                onClick = {
-                                    BitwardenVaultRepository.lock(appContext)
-                                    clearCredentials()
-                                    refreshAccount()
-                                },
-                            )
-                        }
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(), Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                item {
+                    SettingsSection("我的密码库") {
                         SettingsItem(
-                            icon = Icons.TwoTone.VpnKey,
-                            title = "断开账户",
-                            subtitle = "删除本机加密缓存和登录状态",
-                            onClick = { disconnectConfirmation = true },
+                            icon = Icons.TwoTone.VpnKey, title = "打开密码库",
+                            subtitle = when {
+                                status.unlocked -> "查看、搜索和编辑条目"
+                                status.configured -> "解锁后查看条目"
+                                else -> "连接 Bitwarden 后查看条目"
+                            },
+                            onClick = { openVault(0) }, showArrow = true,
                         )
-                    } else {
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = { if (email != it && needsTwoFactor) clearCredentials(); email = it },
-                            modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
-                            label = { Text("Bitwarden 邮箱") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false),
-                            enabled = !busy,
+                        SettingsItem(
+                            icon = Icons.Outlined.Schedule, title = "验证码",
+                            subtitle = "查看动态验证码和剩余时间",
+                            onClick = { openVault(1) }, showArrow = true,
                         )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)).hapticTapFeedback(),
-                            label = { Text("Bitwarden 主密码") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                            enabled = !busy,
-                        )
-                        OutlinedTextField(
-                            value = server,
-                            onValueChange = { if (server != it && needsTwoFactor) clearCredentials(); server = it },
-                            modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
-                            label = { Text("服务器地址") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                            supportingText = { Text("默认 https://vault.bitwarden.com；自托管服务请输入服务器根地址") },
-                            singleLine = true,
-                            enabled = !busy,
-                        )
-                        if (needsTwoFactor) {
-                            OutlinedTextField(
-                                value = twoFactorCode,
-                                onValueChange = { twoFactorCode = it },
-                                modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
-                                label = { Text("验证器验证码") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
-                                enabled = !busy,
-                            )
-                        }
-                        Button(
-                            onClick = hapticAction(Button@ {
-                                runOperation("已连接") {
-                                    BitwardenVaultRepository.connect(appContext, email, password, server, twoFactorCode)
-                                }
-                            }),
-                            enabled = email.isNotBlank() && password.isNotEmpty() && (!needsTwoFactor || twoFactorCode.isNotBlank()) && !busy,
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        ) {
-                            if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp), strokeWidth = 2.dp)
-                            Text(if (needsTwoFactor) "验证并连接" else "连接 Bitwarden")
-                        }
-                    }
-                    if (message.isNotBlank()) {
-                        Text(
-                            message,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (message.contains("失败") || message.contains("不正确")) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                        SettingsItem(
+                            icon = Icons.Outlined.Autorenew, title = "密码生成器",
+                            subtitle = "在本机生成随机密码，无需登录",
+                            onClick = { openVault(2) }, showArrow = true,
                         )
                     }
                 }
-            }
-            item {
-                SettingsSection("系统凭据服务") {
-                    SettingsItem(
-                        icon = Icons.TwoTone.VpnKey,
-                        title = "启用 Xime 自动填充与凭据服务",
-                        subtitle = "在系统密码设置中选择 Xime；Android 14+ 可作为密码凭据提供方",
-                        onClick = ::openProviderSettings,
-                        showArrow = true,
-                    )
-                    Text(
-                        "当前提供真实 Bitwarden 登录条目的系统密码自动填充；通行密钥创建、同步与断言尚未实现。密码不会写入 Xime 输入学习或剪贴板。",
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                item {
+                    SettingsSection("Bitwarden 账户") {
+                        VaultTextInput {
+                            Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 520.dp)) {
+                                if (status.configured) {
+                                    VaultAccountSummary(status)
+                                    if (!status.unlocked) {
+                                        OutlinedTextField(
+                                            value = password,
+                                            onValueChange = { password = it },
+                                            modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
+                                            label = { Text("Bitwarden 主密码") },
+                                            singleLine = true,
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                                            keyboardActions = KeyboardActions(onDone = { submit() }),
+                                            enabled = !busy,
+                                        )
+                                        Button(
+                                            onClick = hapticAction(::submit),
+                                            enabled = password.isNotEmpty() && !busy,
+                                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        ) { Text("解锁密码库") }
+                                    } else {
+                                        SettingsItem(
+                                            icon = Icons.Outlined.Sync,
+                                            title = "立即同步",
+                                            subtitle = "从 Bitwarden 账户获取最新的加密保险库",
+                                            onClick = { runOperation("同步完成") { BitwardenVaultRepository.sync(appContext) } },
+                                        )
+                                        SettingsItem(
+                                            icon = Icons.Outlined.Lock,
+                                            title = "锁定密码库",
+                                            subtitle = "清除已解密凭据和记住的解锁状态；下次需要主密码",
+                                            onClick = lock@ {
+                                                if (busy) return@lock
+                                                BitwardenVaultRepository.lock(appContext)
+                                                clearCredentials()
+                                                refreshAccount()
+                                            },
+                                        )
+                                    }
+                                    SettingsItem(
+                                        icon = Icons.Outlined.LinkOff,
+                                        title = "断开账户",
+                                        subtitle = "删除本机加密缓存和登录状态",
+                                        onClick = { if (!busy) disconnectConfirmation = true },
+                                    )
+                                } else {
+                                    OutlinedTextField(
+                                        value = email,
+                                        onValueChange = { if (email != it && needsTwoFactor) clearCredentials(); email = it },
+                                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 16.dp, end = 16.dp).hapticTapFeedback(),
+                                        label = { Text("Bitwarden 邮箱") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                                        enabled = !busy,
+                                    )
+                                    OutlinedTextField(
+                                        value = password,
+                                        onValueChange = { password = it },
+                                        modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)).hapticTapFeedback(),
+                                        label = { Text("Bitwarden 主密码") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                                        enabled = !busy,
+                                    )
+                                    OutlinedTextField(
+                                        value = server,
+                                        onValueChange = { if (server != it && needsTwoFactor) clearCredentials(); server = it },
+                                        modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
+                                        label = { Text("服务器地址") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = if (needsTwoFactor) ImeAction.Next else ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                                        supportingText = { Text("自托管服务请填写服务器根地址") },
+                                        singleLine = true,
+                                        enabled = !busy,
+                                    )
+                                    if (needsTwoFactor) {
+                                        OutlinedTextField(
+                                            value = twoFactorCode,
+                                            onValueChange = { twoFactorCode = it },
+                                            modifier = (Modifier.fillMaxWidth().padding(horizontal = 16.dp)).hapticTapFeedback(),
+                                            label = { Text("验证器验证码") },
+                                            singleLine = true,
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                                            keyboardActions = KeyboardActions(onDone = { submit() }),
+                                            enabled = !busy,
+                                        )
+                                    }
+                                    Button(
+                                        onClick = hapticAction(::submit),
+                                        enabled = email.isNotBlank() && password.isNotEmpty() && (!needsTwoFactor || twoFactorCode.isNotBlank()) && !busy,
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    ) {
+                                        if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = 12.dp), strokeWidth = 2.dp)
+                                        Text(if (needsTwoFactor) "验证并连接" else "连接 Bitwarden")
+                                    }
+                                }
+                            }
+                        }
+                        if (message.isNotBlank()) {
+                            Text(
+                                message,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (message.contains("失败") || message.contains("不正确")) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                item {
+                    SettingsSection("工具栏") {
+                        SettingsToggleItem(
+                            icon = Icons.TwoTone.Keyboard,
+                            title = "显示密码管理按钮",
+                            subtitle = "在键盘顶栏手动打开当前会话的自动填充建议",
+                            checked = buttonVisible,
+                            onCheckedChange = { enabled ->
+                                val buttons = SettingsPreferences.getToolbarButtons(context).toMutableList()
+                                if (enabled && ToolbarButton.PASSWORDS.id !in buttons) buttons += ToolbarButton.PASSWORDS.id
+                                if (!enabled) buttons.removeAll { it == ToolbarButton.PASSWORDS.id }
+                                SettingsPreferences.setToolbarButtons(context, buttons)
+                                buttonVisible = enabled
+                            },
+                        )
+                    }
+                }
+                item {
+                    SettingsSection("系统凭据服务") {
+                        SettingsItem(
+                            icon = Icons.Outlined.Password,
+                            title = "启用 Xime 自动填充与凭据服务",
+                            subtitle = "在系统设置中选择 Xime，Android 14 及以上可提供密码凭据",
+                            onClick = ::openProviderSettings,
+                            showArrow = true,
+                        )
+                        Text(
+                            "支持 Bitwarden 登录条目的密码填充，暂不支持通行密钥。",
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -457,5 +507,24 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = hapticAction(TextButton@ { disconnectConfirmation = false })) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+internal fun VaultAccountSummary(status: BitwardenVaultStatus) {
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(status.email, style = MaterialTheme.typography.titleMedium)
+        val lastSync = status.lastSyncAt.takeIf { it > 0 }?.let {
+            java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                .format(java.util.Date(it))
+        }
+        val lock = if (status.unlocked) "已解锁" else "已锁定"
+        Text(if (lastSync == null) lock else "$lock · 上次同步 $lastSync",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("全部 ${status.itemCount}")
+            Text("登录 ${status.loginCount}")
+            Text("可填充 ${status.autofillCount}")
+        }
     }
 }

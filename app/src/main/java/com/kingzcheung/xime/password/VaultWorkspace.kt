@@ -166,9 +166,10 @@ private fun AccountActions(status: BitwardenVaultStatus, busy: Boolean, onSync: 
 }
 
 @Composable
-private fun LockedVault(
+internal fun LockedVault(
     configured: Boolean, busy: Boolean, padding: PaddingValues,
     onUnlock: (String) -> Unit, onSettings: () -> Unit,
+    credentialRequest: Boolean = false, account: String = "", error: String = "",
 ) {
     val colors = MaterialTheme.colorScheme
     var password by remember { mutableStateOf("") }
@@ -176,7 +177,7 @@ private fun LockedVault(
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { password = "" }
     val focus = LocalFocusManager.current
     fun submit() {
-        if (busy || password.isEmpty()) return
+        if (busy || password.isEmpty() || owner.lifecycle.currentState != Lifecycle.State.RESUMED) return
         val value = password
         password = ""
         focus.clearFocus()
@@ -189,26 +190,44 @@ private fun LockedVault(
                 Icon(Icons.Outlined.Lock, null, Modifier.size(32.dp), tint = colors.onPrimaryContainer)
             }
         }
-        item { Text(if (configured) "密码库已锁定" else "连接 Bitwarden", style = MaterialTheme.typography.titleLarge) }
+        item {
+            Text(when {
+                credentialRequest -> "解锁 Xime 密码库"
+                configured -> "密码库已锁定"
+                else -> "连接 Bitwarden"
+            }, style = MaterialTheme.typography.titleLarge)
+        }
         item {
             VaultCard {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (configured) {
-                        OutlinedTextField(
-                            value = password, onValueChange = {
-                                if (owner.lifecycle.currentState == Lifecycle.State.RESUMED && !busy) password = it
-                            }, label = { Text("主密码") },
-                            enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { submit() }),
-                            visualTransformation = PasswordVisualTransformation(),
-                        )
-                        Button(onClick = ::submit, enabled = !busy && password.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("解锁") }
+                        if (account.isNotBlank()) Text(account, style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant)
+                        VaultTextInput {
+                            OutlinedTextField(
+                                value = password, onValueChange = {
+                                    if (owner.lifecycle.currentState == Lifecycle.State.RESUMED && !busy) password = it
+                                }, label = { Text("主密码") },
+                                enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { submit() }),
+                                visualTransformation = PasswordVisualTransformation(),
+                            )
+                        }
+                        if (error.isNotBlank()) Text(error, color = colors.error, style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = ::submit, enabled = !busy && password.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                            if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Text(if (credentialRequest) "解锁并继续" else "解锁")
+                        }
                     } else {
                         Text("在密码管理中连接你的账户，即可查看条目和验证码。", color = colors.onSurfaceVariant)
                     }
-                    FilledTonalButton(onClick = onSettings, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (configured) "管理账户" else "前往密码管理")
+                    FilledTonalButton(onClick = onSettings, enabled = !busy || credentialRequest, modifier = Modifier.fillMaxWidth()) {
+                        Text(when {
+                            credentialRequest -> "取消"
+                            configured -> "管理账户"
+                            else -> "前往密码管理"
+                        })
                     }
                 }
             }
