@@ -88,6 +88,7 @@ class FrostPackDeploymentTest {
             if (phase == "excel") excel()
             if (phase == "defaults") verifyNormalInput()
             if (phase == "benchmark") benchmark()
+            if (phase == "partial") verifyPartial()
             if (phase == "worker") verifyPeriodicUpdate()
             if (phase == "workerStopped") {
                 val state = DictionaryCloudUpdates.state(context)
@@ -190,6 +191,97 @@ class FrostPackDeploymentTest {
                 DictionaryPackManager.applyPending(context)
             }
             assertTrue(SchemeDeployer.deploy(context).ok)
+        }
+    }
+
+    private suspend fun verifyPartial() {
+        check(args.getString("pages") == "live")
+        val cloud = DictionaryCloudUpdates.state(context)
+        val work = WorkManager.getInstance(context)
+        fun jobs() = work.getWorkInfosForUniqueWork("xime-dictionary-updates").get(10, TimeUnit.SECONDS).filterNot { it.state.isFinished }
+        check(!cloud.automatic && cloud.subscriptions == listOf(manifestUrl) && jobs().isEmpty())
+        val manifest = File(context.cacheDir, "manifest.json").readBytes()
+        val entry = DictionaryCatalog.parse(manifest, manifestUrl).single { it.id == "hotwords" }
+        val original = DictionaryPackManager.snapshot(context, true)
+        assertEquals(CatalogInstallationState.ENABLED, original.catalogState(entry))
+        val full = DictionaryCatalog.verify(entry, File(context.cacheDir, "hotwords.zip").readBytes())
+        val older = full.copy(version = "0.0.1+fixture", entries = full.entries.filterNot { it.word == "张凌赫" }, packageHash = "")
+        assertEquals(entry.entryCount - 1, older.entries.size)
+
+        val expired = "https://xime-dictionaries.pages.dev/no-longer-present.json"
+        val urls = listOf(expired, manifestUrl)
+        fun cache(url: String) = File(context.cacheDir, "dictionary-catalog/" + DictionaryPackFormat.sha256(url.toByteArray()) + ".json")
+        val caches = urls.map(::cache).associateWith { if (it.isFile) it.readBytes() else null }
+        val prefs = context.getSharedPreferences("xime_dictionary_updates", android.content.Context.MODE_PRIVATE)
+        val saved = prefs.all.toMap()
+        val previousCheck = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(7)
+        try {
+            // 保留过期源的真实旧缓存，清空官方目录以验证重新联网获取。
+            DictionaryCloudUpdates.cacheCatalog(cache(expired), expired, manifest)
+            DictionaryCloudUpdates.cacheCatalog(cache(manifestUrl), manifestUrl, """{"schema_version":1,"dictionaries":[]}""".toByteArray())
+            check(prefs.edit().putString("subscriptions", org.json.JSONArray(urls).toString())
+                .putLong("lastCheck", previousCheck).remove("lastAttempt").remove("error").commit())
+            DictionaryPackManager.stage(context, older, manifestUrl)
+            DictionaryPackManager.applyPending(context)
+            val old = DictionaryPackManager.snapshot(context)
+            assertEquals(older.entries.size, old.installed.single { it.id == entry.id }.entryCount)
+            verify(newWord = false)
+            val started = System.currentTimeMillis()
+            DictionaryCloudUpdates.configure(context, true, 6)
+            withTimeout(150_000) {
+                while (true) {
+                    val state = DictionaryCloudUpdates.state(context)
+                    val job = jobs().singleOrNull()
+                    if (state.lastAttempt >= started && job?.state == androidx.work.WorkInfo.State.ENQUEUED) {
+                        assertEquals("部分成功不应触发重试", 0, job.runAttemptCount)
+                        break
+                    }
+                    check(state.lastCheck == previousCheck) { "过期源被误报为检查成功" }
+                    delay(300)
+                }
+            }
+            val checked = DictionaryCloudUpdates.state(context)
+            assertEquals(urls, checked.subscriptions)
+            assertTrue(checked.automatic)
+            assertEquals(previousCheck, checked.lastCheck)
+            assertTrue(checked.error.contains("第 1 个订阅") && !checked.error.contains("https") && !checked.error.contains("pages.dev"))
+            assertFalse(checked.shouldRefreshOnOpen(checked.lastAttempt))
+            assertArrayEquals(manifest, cache(expired).readBytes())
+            assertTrue(checked.catalog.any { it.id == entry.id && it.manifestUrl == expired })
+            assertEquals(entry, checked.catalog.single { it.id == entry.id && it.manifestUrl == manifestUrl })
+            val updated = DictionaryPackManager.snapshot(context, true)
+            assertNull(updated.pending)
+            assertEquals(CatalogInstallationState.ENABLED, updated.catalogState(entry))
+            assertEquals(original.installed, updated.installed)
+            assertTrue(updated.lastSuccess > old.lastSuccess)
+            verify()
+            Log.i("FrostPackLab", "Partial WorkManager " + older.entries.size + " -> " + entry.entryCount + ", cache preserved")
+        } finally {
+            try {
+                DictionaryCloudUpdates.configure(context, false, cloud.frequencyHours)
+                withTimeout(20_000) { while (jobs().isNotEmpty()) delay(100) }
+                val current = DictionaryPackManager.snapshot(context)
+                if (current.pending != null || current.installed != original.installed) {
+                    DictionaryPackManager.stage(context, full, manifestUrl)
+                    DictionaryPackManager.applyPending(context)
+                }
+            } finally {
+                val restore = prefs.edit()
+                for (key in listOf("subscriptions", "automatic", "hours", "lastCheck", "lastAttempt", "error")) {
+                    when (val value = saved[key]) {
+                        null -> restore.remove(key)
+                        is String -> restore.putString(key, value)
+                        is Boolean -> restore.putBoolean(key, value)
+                        is Long -> restore.putLong(key, value)
+                    }
+                }
+                check(restore.commit())
+                for ((file, bytes) in caches) {
+                    if (bytes != null) file.writeBytes(bytes) else if (file.exists()) check(file.delete())
+                }
+                assertEquals(saved, prefs.all)
+                assertEquals(cloud, DictionaryCloudUpdates.state(context))
+            }
         }
     }
 
