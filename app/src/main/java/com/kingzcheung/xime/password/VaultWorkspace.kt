@@ -320,6 +320,7 @@ internal fun VaultWorkspace(
         focus.clearFocus()
         unlockAttempt++
         if (next == state.tab && next == 0) { state.filter = null; state.query = "" }
+        if (next != state.tab) state.directTab = 0
         state.tab = next
     }
     fun requestConfirmation(trash: Boolean) {
@@ -333,6 +334,7 @@ internal fun VaultWorkspace(
             state.draft != null -> requestConfirmation(trash = false)
             state.viewingEntry != null -> state.viewingEntry = null
             state.tab == 1 && state.codeQuery.isNotEmpty() -> state.codeQuery = ""
+            state.tab != 0 && state.tab == state.directTab -> onExit()
             state.tab != 0 -> select(0)
             state.query.isNotEmpty() -> state.query = ""
             state.filter != null -> state.filter = null

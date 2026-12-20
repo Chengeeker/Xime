@@ -278,7 +278,8 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
         focus.clearFocus()
         clearCredentials()
         context.startActivity(Intent(context, BitwardenVaultActivity::class.java)
-            .putExtra(BitwardenVaultActivity.EXTRA_TAB, tab))
+            .putExtra(BitwardenVaultActivity.EXTRA_TAB, tab)
+            .putExtra(BitwardenVaultActivity.EXTRA_FROM_SETTINGS, true))
     }
     fun submit() {
         if (busy || password.isEmpty()) return

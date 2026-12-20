@@ -14,7 +14,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.kingzcheung.xime.MainActivity
 import com.kingzcheung.xime.settings.SettingsPreferences
 import com.kingzcheung.xime.ui.theme.XimeTheme
 import kotlinx.coroutines.CancellationException
@@ -64,6 +63,7 @@ internal class VaultEditorState : ViewModel() {
     var busy by mutableStateOf(false)
     var checkBeforeRetry by mutableStateOf(false)
     var tab by mutableIntStateOf(0)
+    var directTab by mutableIntStateOf(0)
     var generation by mutableIntStateOf(0)
         private set
     val unlocked get() = contents != null && status.unlocked
@@ -80,6 +80,7 @@ internal class VaultEditorState : ViewModel() {
         query = ""
         codeQuery = ""
         tab = 0
+        directTab = 0
         message = ""
         status = BitwardenVaultStatus(configured = status.configured)
         busy = false
@@ -94,6 +95,7 @@ internal class VaultEditorState : ViewModel() {
         if (foreground) return
         foreground = true
         tab = initialTab.takeIf { it in 0..2 } ?: 0
+        directTab = tab
         operate(context) {
             BitwardenVaultRepository.resumeSession(context)
             null
@@ -166,9 +168,29 @@ internal class VaultEditorState : ViewModel() {
     override fun onCleared() = stop()
 }
 
+internal fun ComponentActivity.setVaultContent(content: @Composable () -> Unit) {
+    enableEdgeToEdge()
+    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    setContent {
+        val dark = when (SettingsPreferences.getDarkMode(this)) {
+            2 -> isSystemInDarkTheme()
+            1 -> true
+            else -> false
+        }
+        XimeTheme(darkTheme = dark, themeId = SettingsPreferences.getKeyboardTheme(this)) {
+            content()
+        }
+    }
+}
+
 class BitwardenVaultActivity : ComponentActivity() {
     companion object {
         const val EXTRA_TAB = "vault_tab"
+        internal const val EXTRA_FROM_SETTINGS = "from_password_settings"
     }
 
     private val state by viewModels<VaultEditorState>()
@@ -176,40 +198,29 @@ class BitwardenVaultActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         initialTab = intent.getIntExtra(EXTRA_TAB, 0)
         val app = applicationContext
         val repo = BitwardenVaultRepository
-        setContent {
+        setVaultContent {
             val session by repo.sessionId.collectAsState()
-            val dark = when (SettingsPreferences.getDarkMode(this)) {
-                2 -> isSystemInDarkTheme()
-                1 -> true
-                else -> false
-            }
-            XimeTheme(darkTheme = dark, themeId = SettingsPreferences.getKeyboardTheme(this)) {
-                if (state.contents?.sessionId?.let { it != session } == true) {
-                    SideEffect { state.invalidate(repo.sessionId.value) }
-                } else {
-                    VaultWorkspace(
-                        state = state,
-                        onExit = { finish() },
-                        onSettings = {
-                            startActivity(Intent(this, MainActivity::class.java)
-                                .putExtra("open_fragment", "passwords").addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
-                        },
-                        onUnlock = { pass -> state.operate(app) { repo.unlock(app, pass) } },
-                        onSync = { state.operate(app, "已同步密码库") { repo.sync(app) } },
-                        onLock = { state.lock(app) },
-                        onSave = { entry -> state.operate(app, "已保存到 Bitwarden", true) { repo.saveEntry(app, entry) } },
-                        onTrash = { entry -> state.operate(app, "已移入回收站", true) { repo.trashEntry(app, entry) } },
-                    )
-                }
+            if (state.contents?.sessionId?.let { it != session } == true) {
+                SideEffect { state.invalidate(repo.sessionId.value) }
+            } else {
+                VaultWorkspace(
+                    state = state,
+                    onExit = { finish() },
+                    onSettings = {
+                        if (!intent.getBooleanExtra(EXTRA_FROM_SETTINGS, false)) {
+                            startActivity(Intent(this, BitwardenProviderSettingsActivity::class.java))
+                        }
+                        finish()
+                    },
+                    onUnlock = { pass -> state.operate(app) { repo.unlock(app, pass) } },
+                    onSync = { state.operate(app, "已同步密码库") { repo.sync(app) } },
+                    onLock = { state.lock(app) },
+                    onSave = { entry -> state.operate(app, "已保存到 Bitwarden", true) { repo.saveEntry(app, entry) } },
+                    onTrash = { entry -> state.operate(app, "已移入回收站", true) { repo.trashEntry(app, entry) } },
+                )
             }
         }
     }
