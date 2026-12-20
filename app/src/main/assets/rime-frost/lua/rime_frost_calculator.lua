@@ -238,6 +238,7 @@ function M.func(input, seg, env)
   local express = truncateFromStart(input, prefix)
   -- 算式长度 < 2 直接终止(没有计算意义)
   if (string.len(express) < 2) then return end
+  if express:match("^%a+$") and type(calcPlugin[express]) ~= "number" then return end
   -- pcall()的原因需要控制一下 . 符号的位置
   -- 现在不需要了
   -- if (string.match(express, "[^0-9]%.")) then
@@ -247,6 +248,7 @@ function M.func(input, seg, env)
   local code = replaceToFactorial(express)
 
   local success, result = pcall(load("return " .. code, "calculate", "t", calcPlugin))
+  if success and type(result) ~= "number" and type(result) ~= "string" then return end
   if success then
     yield(Candidate(input, seg.start, seg._end, result, ""))
     yield(Candidate(input, seg.start, seg._end, express .. "=" .. result, ""))

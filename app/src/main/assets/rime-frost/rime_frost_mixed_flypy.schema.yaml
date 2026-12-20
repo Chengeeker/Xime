@@ -396,35 +396,37 @@ speller:
   delimiter: " '"  # 第一位<空格>是拼音之间的分隔符；第二位<'>表示可以手动输入单引号来分割拼音。
   algebra:
     - erase/^xx$/
+    - derive/^([a-z]+)$/~$1~/
     - derive/^([jqxy])u$/$1v/
     - derive/^([aoe])([ioun])$/$1$1$2/
-    - derive/^([aoe])(ng)?$/$1$1$2/
-    - derive/iu$/Ⓠ/
-    - derive/(.)ei$/$1Ⓦ/
-    - derive/uan$/Ⓡ/
-    - derive/[uv]e$/Ⓣ/
-    - derive/un$/Ⓨ/
-    - derive/^sh/Ⓤ/
-    - derive/^ch/Ⓘ/
-    - derive/^zh/Ⓥ/
-    - derive/uo$/Ⓞ/
-    - derive/ie$/Ⓟ/
-    - derive/(.)i?ong$/$1Ⓢ/
-    - derive/ing$|uai$/Ⓚ/
-    - derive/(.)ai$/$1Ⓓ/
-    - derive/(.)en$/$1Ⓕ/
-    - derive/(.)eng$/$1Ⓖ/
-    - derive/[iu]ang$/Ⓛ/
-    - derive/(.)ang$/$1Ⓗ/
-    - derive/ian$/Ⓜ/
-    - derive/(.)an$/$1Ⓙ/
-    - derive/(.)ou$/$1Ⓩ/
-    - derive/[iu]a$/Ⓧ/
-    - derive/iao$/Ⓝ/
-    - derive/(.)ao$/$1Ⓒ/
-    - derive/ui$/Ⓥ/
-    - derive/in$/Ⓑ/
+    - xform/^([aoe])(ng)?$/$1$1$2/
+    - xform/iu$/Ⓠ/
+    - xform/(.)ei$/$1Ⓦ/
+    - xform/uan$/Ⓡ/
+    - xform/[uv]e$/Ⓣ/
+    - xform/un$/Ⓨ/
+    - xform/^sh/Ⓤ/
+    - xform/^ch/Ⓘ/
+    - xform/^zh/Ⓥ/
+    - xform/uo$/Ⓞ/
+    - xform/ie$/Ⓟ/
+    - xform/(.)i?ong$/$1Ⓢ/
+    - xform/ing$|uai$/Ⓚ/
+    - xform/(.)ai$/$1Ⓓ/
+    - xform/(.)en$/$1Ⓕ/
+    - xform/(.)eng$/$1Ⓖ/
+    - xform/[iu]ang$/Ⓛ/
+    - xform/(.)ang$/$1Ⓗ/
+    - xform/ian$/Ⓜ/
+    - xform/(.)an$/$1Ⓙ/
+    - xform/(.)ou$/$1Ⓩ/
+    - xform/[iu]a$/Ⓧ/
+    - xform/iao$/Ⓝ/
+    - xform/(.)ao$/$1Ⓒ/
+    - xform/ui$/Ⓥ/
+    - xform/in$/Ⓑ/
     - xlit/ⓆⓌⓇⓉⓎⓊⒾⓄⓅⓈⒹⒻⒼⒽⒿⓀⓁⓏⓍⒸⓋⒷⓃⓂ/qwrtyuiopsdfghjklzxcvbnm/
+    - xform/^~([a-z]+)~$/$1/
     # - abbrev/^(.).+$/$1/  # 首字母简拼，开启后会导致 3 个字母时 kj'x 变成 k'jx 的问题
 
 frost_aux:

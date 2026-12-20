@@ -49,7 +49,7 @@ class BuiltinSchemaSeedTest {
         File(rimeDir, "rime_frost.schema.yaml").writeText("schema: {}")
         val preferences = mock<SharedPreferences>()
         whenever(preferences.getString("rime_frost_assets_revision", ""))
-            .thenReturn("f1bc68b308adcca916c51bcaad25a267876e6efe")
+            .thenReturn(RimeConfigHelper.RIME_FROST_BUNDLE_REVISION)
         val assets = mock<AssetManager>()
         whenever(assets.list("rime-frost")).thenReturn(arrayOf("rime_frost.schema.yaml"))
         whenever(assets.list("rime-frost/rime_frost.schema.yaml")).thenReturn(emptyArray())

@@ -18,6 +18,12 @@
 
 Dictionary imports, Lua module names, custom-phrase storage, and OpenCC filenames are namespaced so deployment does not replace Xime's Wubi resources or a user's `custom_phrase.txt`. The schemas configure their translators and dictionaries inline, so the three upstream `schema/dependencies` entries were removed: the pinned upstream snapshot does not ship those dependency schema files, and the required data is already bundled directly.
 
-`rime_frost_mixed_flypy.schema.yaml` is based on the official Flypy schema. Its official Flypy `xform` rules are changed to `derive` rules while the official `xlit` is retained, making full spellings and Flypy spellings aliases in one schema and one script translator. A local Windows librime run checked 250 high-frequency dictionary entries and 964 per-syllable full/Flypy combinations in one schema/composition: all target candidates were present, candidate ranks matched the dedicated Flypy schema for the baseline set, and no duplicate candidates appeared in the first 200 results. Android JNI and real-device input, backspace editing, and long-session behavior still require device validation.
+## Mixed full pinyin and Flypy
+
+`rime_frost_mixed_flypy.schema.yaml` keeps one script translator, one mixed prism and the shared `rime_frost` dictionary. The speller saves a marked copy of each complete pinyin syllable, applies the official Flypy algebra in its original order and removes the marks after transliteration. Each syllable can use either complete spelling. This avoids intermediate forms such as `veng` for `zheng` competing with the two-syllable Flypy word `ve` + `ng` (这能). Unofficial partial conversions within a single syllable no longer act as aliases.
+
+The calculator skips bare letter sequences such as `vsgo` unless they name numeric constants. This keeps ordinary Flypy input out of Lua evaluation while retaining expressions such as `V1+2` and `Vcos(0)`.
+
+The Android instrumented RimeDictionaryPackCompatibilityTest checks mixed syllables, correction by backspace, candidate uniqueness and selection in one session.
 
 The pack omits the commented-out Tencent dictionary, unrelated schemas, and unreferenced optional dictionaries/configurations. `default.yaml` remains owned by Xime. Updates use a per-file content manifest and preserve user-modified files.

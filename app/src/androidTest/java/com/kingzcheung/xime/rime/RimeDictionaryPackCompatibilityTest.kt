@@ -3,6 +3,7 @@ package com.kingzcheung.xime.rime
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kingzcheung.xime.settings.DictionaryPackFormat
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -96,6 +97,8 @@ class RimeDictionaryPackCompatibilityTest {
                     Triple("bvj", "B站", false),
                     Triple("qqyinyue", "QQ音乐", false),
                     Triple("qqybyt", "QQ音乐", false),
+                    Triple("ifgehudongtmmoben", "尘歌壶洞天摹本", true),
+                    Triple("faluujyaoytrfwu", "珐露珊邀约任务", false),
                     Triple("chengehudongtianmoben", "尘歌壶洞天摹本", true),
                     Triple("ifgehudstmmobf", "尘歌壶洞天摹本", true),
                     Triple("falushanyaoyuerenwu", "珐露珊邀约任务", false),
@@ -128,6 +131,7 @@ class RimeDictionaryPackCompatibilityTest {
                     }
                 }
             }
+            verifyMixedComposition(engine)
         } finally {
             engine.clearComposition()
             if (swappedToTestData) {
@@ -136,6 +140,58 @@ class RimeDictionaryPackCompatibilityTest {
                 assertTrue("测试结束后未能恢复应用 Rime 数据目录", RimeConfigHelper.ensureDeployment(context))
             }
             testUserDir.deleteRecursively()
+        }
+    }
+
+    // 两个扩展包均已恢复，当前使用缓存目录内的隔离会话，关闭了用户词典和造句。
+    private fun verifyMixedComposition(engine: RimeEngine) {
+        val schema = "rime_frost_mixed_flypy"
+        engine.clearComposition()
+        if (engine.getCurrentSchema() != schema) assertTrue("无法载入混拼方案", engine.switchSchema(schema))
+        listOf("ascii_mode", "traditionalization", "emoji", "chinese_english").forEach {
+            engine.setOption(it, false)
+        }
+
+        fun press(key: Int, raw: String) {
+            val result = engine.processKeyAndGetResult(key, 0)
+            assertTrue("未处理按键 $key，期望原码 $raw", result.processed)
+            assertTrue("$raw 发生提前提交", result.committedText.isEmpty())
+            assertEquals("未提交组合原码不符", raw, result.inputText)
+        }
+
+        fun candidates(code: String, target: String): Int {
+            val texts = engine.getAllCandidates(maxCount = 200).map { it.text }
+            assertEquals("$code 候选重复", texts.size, texts.toSet().size)
+            if (code == "veng") {
+                assertTrue("不应把小鹤声母与全拼韵母拼成单音节 zheng", "正" !in texts)
+            }
+            val index = texts.indexOf(target)
+            assertTrue("$code 缺少候选 $target", index >= 0)
+            return index
+        }
+
+        val cases = listOf(
+            "nihao" to "你好", "nihc" to "你好",
+            "zhongguo" to "中国", "vsgo" to "中国",
+            "zhonggo" to "中国", "vsguo" to "中国",
+            "zhong'go" to "中国", "vs'guo" to "中国",
+            "ulpin" to "双拼", "shuangpb" to "双拼",
+            "veng" to "这能", "chuj" to "苍山",
+            "zheng" to "正", "vg" to "正",
+            "uuan" to "书案", "uuan" to "熟谙",
+            "chengehudstianmobf" to "尘歌壶洞天摹本",
+            "falushanycyuerenwu" to "珐露珊邀约任务",
+        )
+        for ((code, target) in cases) {
+            code.forEachIndexed { i, ch -> press(ch.code, code.take(i + 1)) }
+            candidates(code, target)
+            press(0xff08, code.dropLast(1))
+            press(code.last().code, code)
+            assertEquals(schema, engine.getCurrentSchema())
+            val index = candidates(code, target)
+            assertTrue("$code 无法选中 $target", engine.selectCandidateByGlobalIndex(index))
+            assertEquals("$code 提交结果不符", target, engine.commit())
+            assertTrue("$code 提交后仍有残留", engine.getInput().isEmpty())
         }
     }
 

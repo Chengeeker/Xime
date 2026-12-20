@@ -94,19 +94,26 @@ class RimeFrostAssetsTest {
     }
 
     @Test
-    fun mixedSchemaUsesFlypyDerivationsInOneTranslator() {
-        val flypy = File(bundle, "rime_frost_double_pinyin_flypy.schema.yaml").readLines()
+    fun mixedSchemaPreservesCompleteSyllablesAndOfficialFlypyRulesInOrder() {
+        fun algebra(lines: List<String>): List<String> = lines
+            .dropWhile { it != "speller:" }.drop(1)
+            .takeWhile { it.isBlank() || it.startsWith(' ') || it.startsWith('#') }
+            .dropWhile { it.trim() != "algebra:" }.drop(1)
+            .map { it.substringBefore('#').trim() }
+            .filter { it.startsWith("- ") }
+            .map { it.removePrefix("- ") }
+
+        val official = algebra(File(bundle, "rime_frost_double_pinyin_flypy.schema.yaml").readLines())
         val mixed = File(bundle, "rime_frost_mixed_flypy.schema.yaml").readLines()
-        val officialMappings = flypy.map { it.trim() }.filter { it.startsWith("- xform/") }
-        val mixedMappings = mixed.map { it.trim() }.filter { it.startsWith("- derive/") }
-        val flypyKeys = "ⓆⓌⓇⓉⓎⓊⒾⓄⓅⓈⒹⒻⒼⒽⒿⓀⓁⓏⓍⒸⓋⒷⓃⓂ"
-        val officialFlypyMappings = officialMappings.filter { rule -> rule.any { it in flypyKeys } }
-        assertTrue("Expected the official Flypy mapping rules", officialMappings.isNotEmpty())
-        assertTrue(mixed.contains("    - script_translator"))
-        assertTrue(officialFlypyMappings.isNotEmpty())
-        assertTrue(mixedMappings.containsAll(officialFlypyMappings.map { it.replaceFirst("- xform/", "- derive/") }))
-        assertTrue(mixedMappings.contains("- derive/^([aoe])(ng)?$/$1$1$2/"))
-        assertTrue(mixed.any { it.trim().startsWith("- xlit/") })
+        assertEquals("erase/^xx$/", official.first())
+        assertTrue(official.any { it.startsWith("xform/") })
+        assertTrue(official.last().startsWith("xlit/"))
+        val expected = official.toMutableList().apply {
+            add(1, "derive/^([a-z]+)$/~$1~/")
+            add("xform/^~([a-z]+)~$/$1/")
+        }
+        assertEquals(expected, algebra(mixed))
+        assertEquals(1, mixed.count { it.trim() == "- script_translator" })
         assertTrue(mixed.any { it.trimStart().startsWith("- uniquifier") })
     }
 

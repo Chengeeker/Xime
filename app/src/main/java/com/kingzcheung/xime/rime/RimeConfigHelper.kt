@@ -39,7 +39,7 @@ object RimeConfigHelper {
 
     private const val ASSETS_RIME_DIR = "rime"
     private const val ASSETS_RIME_FROST_DIR = "rime-frost"
-    private const val RIME_FROST_BUNDLE_REVISION = "f1bc68b308adcca916c51bcaad25a267876e6efe-cn-en-1"
+    internal const val RIME_FROST_BUNDLE_REVISION = "f1bc68b308adcca916c51bcaad25a267876e6efe-cn-en-1-mix-2"
     private const val RIME_FROST_ASSET_MANIFEST = "rime_frost_assets.properties"
     private const val BUFFER_SIZE = 8192
     /** 内置 OpenCC 简繁转换数据：随内置方案集放在 assets/rime/opencc。 */
@@ -76,7 +76,9 @@ object RimeConfigHelper {
             val previousHash = manifest.getProperty(relative)
             when (frostAssetSyncAction(previousHash, currentHash, sourceHash)) {
                 FrostAssetSyncAction.COPY -> {
-                    if (currentHash != sourceHash) copyFrostAssetAtomically(context, relative, target)
+                    if (currentHash != sourceHash) {
+                        copyFrostAssetAtomically(context, rimeDir, relative, target)
+                    }
                     manifest.setProperty(relative, sourceHash)
                 }
                 FrostAssetSyncAction.TRACK -> manifest.setProperty(relative, sourceHash)
@@ -89,6 +91,17 @@ object RimeConfigHelper {
         writeFrostAssetManifest(manifest, manifestFile)
         SettingsPreferences.setRimeFrostAssetsRevision(context, RIME_FROST_BUNDLE_REVISION)
         return true
+    }
+
+    // librime 按秒判断改动。替换前只清理本方案的两个生成物，避免同秒更新或中断后沿用旧索引。
+    internal fun invalidateFrostBuild(rimeDir: File, relative: String) {
+        if (!relative.endsWith(".schema.yaml")) return
+        val id = relative.removeSuffix(".schema.yaml")
+        if (id !in SchemaManager.BUILTIN_SCHEMAS) return
+        val build = File(rimeDir, "build")
+        if (Files.isSymbolicLink(build.toPath())) throw IOException("Invalid Frost build path")
+        Files.deleteIfExists(File(build, relative).toPath())
+        Files.deleteIfExists(File(build, "$id.prism.bin").toPath())
     }
 
     private fun listRimeFrostAssets(context: Context): List<String> {
@@ -131,7 +144,7 @@ object RimeConfigHelper {
         return digest.digest().joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
     }
 
-    private fun copyFrostAssetAtomically(context: Context, relative: String, target: File) {
+    private fun copyFrostAssetAtomically(context: Context, rimeDir: File, relative: String, target: File) {
         target.parentFile?.mkdirs()
         val temp = File(target.parentFile, "${target.name}.frost-tmp")
         try {
@@ -141,6 +154,7 @@ object RimeConfigHelper {
                     output.fd.sync()
                 }
             }
+            invalidateFrostBuild(rimeDir, relative)
             try {
                 Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
@@ -360,16 +374,42 @@ object RimeConfigHelper {
         return missingCompiledSchemas(
             enabled = enabled,
             buildDir = File(rimeDir, "build"),
+            builtin = SchemeStore.state(context).activePackageId == SchemeFiles.BUILTIN_PACKAGE_ID,
         )
     }
 
-    /** 纯文件校验（可单测）：启用方案是否都有至少一个编译产物。 */
     internal fun missingCompiledSchemas(
         enabled: List<String>,
         buildDir: File,
+        builtin: Boolean = false,
     ): List<String> = enabled.filter { schemaId ->
-        !File(buildDir, "$schemaId.prism.bin").exists() &&
-            !File(buildDir, "$schemaId.schema.yaml").exists()
+        val schema = File(buildDir, "$schemaId.schema.yaml")
+        val prism = File(buildDir, "$schemaId.prism.bin")
+        when {
+            !builtin || schemaId !in SchemaManager.BUILTIN_SCHEMAS -> !prism.exists() && !schema.exists()
+            !schema.isFile || schema.length() == 0L -> true
+            prism.isFile && File(buildDir, "rime_frost.table.bin").isFile -> false
+            else -> missingFrostDictionary(schema, buildDir)
+        }
+    }
+
+    // 内置白霜共用表、独立 prism。默认文件缺失时才读编译配置，兼容用户改名。
+    private fun missingFrostDictionary(schema: File, buildDir: File): Boolean = try {
+        val entries = schema.useLines { lines ->
+            lines.dropWhile { it.trimEnd() != "translator:" }.drop(1)
+                .takeWhile { it.isBlank() || it.startsWith(' ') }
+                .filter { it.startsWith("  dictionary:") || it.startsWith("  prism:") }
+                .associate {
+                    it.substringBefore(':').trim() to it.substringAfter(':').trim().trim('"', '\'')
+                }
+        }
+        val dict = entries["dictionary"]
+        if (dict.isNullOrEmpty()) false else {
+            val prism = entries["prism"] ?: dict
+            !File(buildDir, "$dict.table.bin").isFile || !File(buildDir, "$prism.prism.bin").isFile
+        }
+    } catch (_: IOException) {
+        true
     }
 
     /** [missingCompiledSchemas] 的显示名版本，用于部署失败提示。 */

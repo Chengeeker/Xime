@@ -114,4 +114,54 @@ class BuildArtifactIntegrityTest {
         )
         buildDir.deleteRecursively()
     }
+
+    @Test
+    fun frostInvalidationOnlyTouchesGeneratedFilesForTheReplacedSchema() {
+        val dir = newDir()
+        val id = "rime_frost_mixed_flypy"
+        val build = File(dir, "build").apply { mkdirs() }
+        try {
+            val config = write(build, "$id.schema.yaml", "old".toByteArray())
+            val prism = write(build, "$id.prism.bin", prismMagic)
+            val preserved = listOf(
+                write(build, "rime_frost.table.bin", tableMagic),
+                write(build, "rime_frost.prism.bin", prismMagic),
+                write(dir, "$id.custom.yaml", "patch: {}".toByteArray()),
+                write(dir, "rime_frost.userdb", "test".toByteArray()),
+            )
+            RimeConfigHelper.invalidateFrostBuild(dir, "lua/rime_frost_calculator.lua")
+            RimeConfigHelper.invalidateFrostBuild(dir, "../$id.schema.yaml")
+            assertTrue(config.isFile && prism.isFile)
+            RimeConfigHelper.invalidateFrostBuild(dir, "$id.schema.yaml")
+            RimeConfigHelper.invalidateFrostBuild(dir, "$id.schema.yaml")
+            assertFalse(config.exists() || prism.exists())
+            assertTrue(preserved.all { it.isFile })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingFrostSchemaPrismOrSharedTableNeedsMaintenanceButCustomNamesAreAllowed() {
+        val dir = newDir()
+        val id = "rime_frost_mixed_flypy"
+        fun missing() = RimeConfigHelper.missingCompiledSchemas(listOf(id), dir, builtin = true)
+        try {
+            val table = write(dir, "rime_frost.table.bin", tableMagic)
+            val prism = write(dir, "$id.prism.bin", prismMagic)
+            assertEquals(listOf(id), missing())
+            val schema = write(dir, "$id.schema.yaml", "translator:\n  dictionary: rime_frost\n  prism: $id\n".toByteArray())
+            assertTrue(missing().isEmpty())
+            assertTrue(prism.delete())
+            assertEquals(listOf(id), missing())
+            assertTrue(RimeConfigHelper.missingCompiledSchemas(listOf(id), dir, builtin = false).isEmpty())
+            schema.writeText("translator:\n  dictionary: rime_frost\n  prism: \"custom_flypy\"\n")
+            write(dir, "custom_flypy.prism.bin", prismMagic)
+            assertTrue(missing().isEmpty())
+            assertTrue(table.delete())
+            assertEquals(listOf(id), missing())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
