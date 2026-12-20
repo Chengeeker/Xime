@@ -113,13 +113,22 @@ internal fun VaultEntryDetails(entry: BitwardenVaultEntry, folder: String, paddi
         if (entry.deleted && entry.canManageTrash) {
             item {
                 VaultCard {
-                    Text("恢复后会回到原来的分类。永久删除会从所有同步设备移除此条目，无法撤销。",
-                        Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-                    Button(onClick = hapticAction { onRecycle(false) }, enabled = active && !busy,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("恢复条目") }
-                    TextButton(onClick = hapticAction { onRecycle(true) }, enabled = active && !busy,
-                        modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                        Text("永久删除", color = MaterialTheme.colorScheme.error)
+                    Text(
+                        buildString {
+                            if (entry.canRestore) append("恢复后会回到原来的分类。")
+                            if (entry.canDelete) append("永久删除会从所有同步设备移除此条目，无法撤销。")
+                        },
+                        Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (entry.canRestore) {
+                        Button(onClick = hapticAction { onRecycle(false) }, enabled = active && !busy,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("恢复条目") }
+                    }
+                    if (entry.canDelete) {
+                        TextButton(onClick = hapticAction { onRecycle(true) }, enabled = active && !busy,
+                            modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+                            Text("永久删除", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
@@ -368,7 +377,7 @@ internal fun VaultEditor(
                 Text("保存到 Bitwarden")
             }
         }
-        if (draft.id.isNotEmpty()) item {
+        if (draft.id.isNotEmpty() && draft.canDelete) item {
             TextButton(onClick = hapticAction { revealed = null; onTrash() }, enabled = editable,
                 modifier = Modifier.fillMaxWidth()) { Text("移入 Bitwarden 回收站", color = MaterialTheme.colorScheme.error) }
         }

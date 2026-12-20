@@ -136,6 +136,12 @@ class BitwardenLoginTest {
         }
     }
 
+    @Test fun argon2idCanUseTheFullSupportedMemoryRange() {
+        val request = JSONObject().put("kdf", 1).put("kdfIterations", 3).put("kdfMemory", 1024)
+        assertEquals(1024, BitwardenLogin.kdf(request).memory)
+        assertTrue(runCatching { BitwardenLogin.kdf(request.put("kdfMemory", 1025)) }.isFailure)
+    }
+
     @Test fun legacyAndNewKdfSchemasAgree() {
         val legacy = BitwardenLogin.kdf(JSONObject("""{"kdf":1,"kdfIterations":3,"kdfMemory":48,"kdfParallelism":2}"""))
         val modern = BitwardenLogin.kdf(JSONObject(

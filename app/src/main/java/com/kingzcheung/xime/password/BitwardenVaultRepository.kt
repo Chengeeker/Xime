@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
-import java.security.MessageDigest
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -64,6 +63,7 @@ data class BitwardenVaultStatus(
     val configured: Boolean = false,
     val unlocked: Boolean = false,
     val biometric: Boolean = false,
+    val biometricRebind: Boolean = false,
 )
 
 internal object BitwardenHostMatcher {
@@ -112,15 +112,13 @@ internal object VaultWrite {
             remote.isTrashed() != entry.deleted || !remote.isNull("archivedDate") || entry.archived) throw StaleVaultItem()
         require(remote.isNull("organizationId") && remote.optInt("reprompt", 0) == 0)
         require(remote.optBoolean("edit", true) && remote.optBoolean("viewPassword", true))
-        val permissions = remote.optJSONObject("permissions")
+        require(remote.isNull("partialData") && !remote.optBoolean("partial", false))
         when (action) {
             VaultMutation.Save -> require(!entry.deleted && entry.unavailableReason.isBlank())
             VaultMutation.Trash -> require(!entry.deleted && entry.unavailableReason.isBlank() &&
-                permissions?.optBoolean("delete", true) != false)
-            VaultMutation.Restore -> require(entry.deleted && entry.canManageTrash &&
-                permissions?.optBoolean("restore", true) != false)
-            VaultMutation.DeletePermanently -> require(entry.deleted && entry.canManageTrash &&
-                permissions?.optBoolean("delete", true) != false)
+                entry.canDelete && remote.permitsVaultAction("delete"))
+            VaultMutation.Restore -> require(entry.deleted && entry.canRestore && remote.permitsVaultAction("restore"))
+            VaultMutation.DeletePermanently -> require(entry.deleted && entry.canDelete && remote.permitsVaultAction("delete"))
         }
     }
 
@@ -227,6 +225,7 @@ private class StaleVaultItem : Exception()
 object BitwardenVaultRepository {
     internal const val PREFS = "xime_bitwarden_vault"
     private const val SYNC_FILE = "bitwarden-sync.enc"
+    private const val ALTERNATE_SYNC = "alternate_sync"
     private const val CIPHER_ALIAS = "xime_bitwarden_vault_data"
     private const val MAX_SYNC_BYTES = 32 * 1024 * 1024
     private const val KDF_PBKDF2 = 0
@@ -248,6 +247,7 @@ object BitwardenVaultRepository {
     @Volatile private var sessionKey: Key? = null
     @Volatile private var sessionItems: List<BitwardenLoginItem> = emptyList()
     @Volatile private var sessionSync: String? = null
+    private var sessionWire: String? = null
     @Volatile private var sessionGeneration = 0L
     private val operationMutex = Mutex()
     private val sessionChanges = MutableStateFlow(0L)
@@ -269,6 +269,7 @@ object BitwardenVaultRepository {
             configured = prefs.contains("email") && prefs.contains("key_cipher"),
             unlocked = sessionKey != null,
             biometric = prefs.getBoolean(VaultBiometrics.ENABLED, false),
+            biometricRebind = prefs.getBoolean(VaultBiometrics.REBIND, false),
         )
     }
 
@@ -302,6 +303,7 @@ object BitwardenVaultRepository {
             } catch (_: IllegalArgumentException) {
                 return@vaultOperation BitwardenOperation.Failure("服务器未提供可用的密码派生参数，请检查地址和服务版本。")
             }
+            ensureKdfMemory(context, params.type, params.memory)
             masterBytes = BitwardenCrypto.deriveMasterKey(
                 password, normalizedEmail, params.type, params.iterations, params.memory, params.parallelism, params.salt,
             )
@@ -328,26 +330,29 @@ object BitwardenVaultRepository {
             masterKey = BitwardenCrypto.stretch(masterBytes)
             val encryptedKey = encryptedAccountKey(token)
             if (encryptedKey.isBlank()) return@vaultOperation BitwardenOperation.Failure("Bitwarden 登录响应缺少保险库密钥")
-            vaultKey = BitwardenCrypto.decryptUserKey(encryptedKey, masterKey)
+            vaultKey = BitwardenCrypto.decryptAccountKey(encryptedKey, masterKey)
             val syncJson = requestSync(endpoints, token.stringOrEmpty("access_token"))
             val previousId = if (existing.configured) {
-                JSONObject(readSync(context)).getJSONObject("profile").getString("id")
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("profile_id", null)
+                    ?: JSONObject(readSync(context)).getJSONObject("profile").getString("id")
             } else null
             if (!BitwardenLogin.matchesProfile(syncJson, previousId, normalizedEmail, encryptedKey)) {
                 return@vaultOperation BitwardenOperation.Failure("同步账户或密钥与登录结果不一致，未替换本机密码库。")
             }
-            val items = decodeItems(syncJson, vaultKey)
+            val projected = BitwardenV2.project(syncJson, vaultKey)
+            val items = decodeItems(projected, vaultKey)
             currentCoroutineContext().ensureActive()
             synchronized(this) {
                 check(generation == sessionGeneration) { "Vault was locked" }
-                persist(context, normalizedEmail, endpoints.server, params, encryptedKey, token, syncJson, items.size)
-                rememberSession(context, vaultKey)
-                replaceSession(vaultKey, items, syncJson)
+                persist(context, normalizedEmail, endpoints.server, params, encryptedKey, token, syncJson, items.size, vaultKey)
+                replaceSession(vaultKey, items, projected, syncJson)
             }
             vaultKey = null
             BitwardenOperation.Success(countVaultItems(syncJson))
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: InsufficientMemory) {
+            error.failure
         } catch (error: BitwardenHttpException) {
             BitwardenOperation.Failure("Bitwarden ${error.stage}请求失败（HTTP ${error.statusCode}），请检查服务器地址和服务版本。")
         } catch (_: UnknownHostException) {
@@ -383,19 +388,24 @@ object BitwardenVaultRepository {
         var vaultKey: Key? = null
         try {
             vaultKey = masterUnlock(context, password)
-            val syncJson = readSync(context)
-            val items = decodeItems(syncJson, vaultKey)
+            val syncJson = readCheckedSync(context)
+            val projected = BitwardenV2.project(syncJson, vaultKey)
+            val items = decodeItems(projected, vaultKey)
             currentCoroutineContext().ensureActive()
             synchronized(this) {
                 check(generation == sessionGeneration) { "Vault was locked" }
                 rememberSession(context, vaultKey)
                 saveCounts(context, syncJson, items.size)
-                replaceSession(vaultKey, items, syncJson)
+                replaceSession(vaultKey, items, projected, syncJson)
             }
             vaultKey = null
             BitwardenOperation.Success(countVaultItems(syncJson))
         } catch (e: CancellationException) {
             throw e
+        } catch (error: InsufficientMemory) {
+            error.failure
+        } catch (_: CacheMismatch) {
+            BitwardenOperation.Failure("本机缓存与账户密钥不一致，请重新登录当前账户。")
         } catch (_: Exception) {
             BitwardenOperation.Failure("主密码不正确，或本地保险库无法解密")
         } finally {
@@ -405,7 +415,7 @@ object BitwardenVaultRepository {
 
     suspend fun sync(context: Context): BitwardenOperation = vaultOperation {
         val originalKey = sessionKey ?: return@vaultOperation BitwardenOperation.Failure("请先解锁保险库")
-        val key = synchronized(this) { Key(originalKey.encryption.copyOf(), originalKey.mac.copyOf()) }
+        val key = synchronized(this) { originalKey.duplicate() }
         try {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val server = prefs.getString("server", null) ?: return@vaultOperation BitwardenOperation.Failure("Bitwarden 账户未配置")
@@ -418,7 +428,8 @@ object BitwardenVaultRepository {
                     prefs.getString("key_cipher", "").orEmpty())) {
                 return@vaultOperation BitwardenOperation.Failure("账户信息或密钥已变化，请重新登录。原本地密码库已保留。")
             }
-            val items = decodeItems(syncJson, key)
+            val projected = BitwardenV2.project(syncJson, key)
+            val items = decodeItems(projected, key)
             synchronized(this) {
                 check(sessionKey === originalKey) { "Vault was locked" }
                 writeSync(context, syncJson)
@@ -427,7 +438,7 @@ object BitwardenVaultRepository {
                     .putInt("item_count", countVaultItems(syncJson))
                     .apply()
                 saveCounts(context, syncJson, items.size)
-                replaceSession(originalKey, items, syncJson)
+                replaceSession(originalKey, items, projected, syncJson)
             }
             BitwardenOperation.Success(countVaultItems(syncJson))
         } catch (error: BitwardenHttpException) {
@@ -446,6 +457,7 @@ object BitwardenVaultRepository {
         sessionKey = null
         sessionItems = emptyList()
         sessionSync = null
+        sessionWire = null
         sessionChanges.value++
     }
 
@@ -454,7 +466,8 @@ object BitwardenVaultRepository {
         lock(context)
         VaultBiometrics.forgetKey()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-        AtomicFile(File(context.filesDir, SYNC_FILE)).delete()
+        syncFile(context, false).delete()
+        syncFile(context, true).delete()
     }
 
     internal fun matchingItems(context: Context, host: String, packageName: String? = null): List<BitwardenLoginItem> {
@@ -481,19 +494,19 @@ object BitwardenVaultRepository {
         if (sessionKey != null) return@vaultOperation true
         val generation = sessionGeneration
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(VaultBiometrics.ENABLED, false)) return@vaultOperation false
+        if (VaultBiometrics.requiresLock(context)) return@vaultOperation false
         val encoded = decryptPref(prefs.getString("remembered_key", null)) ?: return@vaultOperation false
         var key: Key? = null
         var raw: ByteArray? = null
         try {
             raw = java.util.Base64.getDecoder().decode(encoded)
-            require(raw.size == 64)
-            key = Key(raw.copyOfRange(0, 32), raw.copyOfRange(32, 64))
-            val syncJson = readSync(context)
-            val items = decodeItems(syncJson, key)
+            key = BitwardenCrypto.accountKey(raw)
+            val syncJson = readCheckedSync(context)
+            val projected = BitwardenV2.project(syncJson, key)
+            val items = decodeItems(projected, key)
             synchronized(this) {
                 if (generation != sessionGeneration) return@vaultOperation false
-                replaceSession(key, items, syncJson)
+                replaceSession(key, items, projected, syncJson)
                 saveCounts(context, syncJson, items.size)
                 key = null
             }
@@ -504,33 +517,50 @@ object BitwardenVaultRepository {
         } finally { raw?.fill(0); key?.clear() }
     }
 
-    private fun rememberSession(context: Context, key: Key) {
-        if (VaultBiometrics.enabled(context)) return
-        val raw = key.encryption + key.mac
-        try {
-            val encrypted = encryptPref(java.util.Base64.getEncoder().encodeToString(raw))
-            check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("remembered_key", encrypted).commit())
+    private fun wrappedSession(key: Key): String {
+        val raw = key.forStorage()
+        return try {
+            encryptPref(java.util.Base64.getEncoder().encodeToString(raw))
         } finally { raw.fill(0) }
+    }
+
+    private fun rememberSession(context: Context, key: Key) {
+        if (VaultBiometrics.requiresLock(context)) return
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("remembered_key", wrappedSession(key)).commit())
+    }
+
+    private class InsufficientMemory(memory: Int) : Exception() {
+        val failure = BitwardenOperation.Failure("账户的 Argon2id 设置需要 $memory MiB 内存。请释放内存后重试。")
+    }
+
+    private fun ensureKdfMemory(context: Context, type: Int, memory: Int) {
+        if (type != 1) return
+        val manager = context.getSystemService(android.app.ActivityManager::class.java) ?: return
+        val info = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        if (info.availMem - info.threshold < memory * 1024L * 1024L) throw InsufficientMemory(memory)
     }
 
     private fun masterUnlock(context: Context, password: String): Key {
         require(password.isNotEmpty())
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val type = prefs.getInt("kdf", KDF_PBKDF2)
+        val memory = prefs.getInt("memory", 64)
+        ensureKdfMemory(context, type, memory)
         val bytes = BitwardenCrypto.deriveMasterKey(
             password, requireNotNull(prefs.getString("email", null)),
-            prefs.getInt("kdf", KDF_PBKDF2), prefs.getInt("iterations", 600_000),
-            prefs.getInt("memory", 64), prefs.getInt("parallelism", 4), prefs.getString("kdf_salt", null),
+            type, prefs.getInt("iterations", 600_000),
+            memory, prefs.getInt("parallelism", 4), prefs.getString("kdf_salt", null),
         )
         try {
             val master = BitwardenCrypto.stretch(bytes)
             try {
-                return BitwardenCrypto.decryptUserKey(requireNotNull(prefs.getString("key_cipher", null)), master)
+                return BitwardenCrypto.decryptAccountKey(requireNotNull(prefs.getString("key_cipher", null)), master)
             } finally { master.clear() }
         } finally { bytes.fill(0) }
     }
 
-    private fun sameKey(key: Key, expected: Key) =
-        MessageDigest.isEqual(key.encryption, expected.encryption) and MessageDigest.isEqual(key.mac, expected.mac)
+    private fun sameKey(key: Key, expected: Key) = key.sameAccountKey(expected)
 
     internal suspend fun verifyMaster(context: Context, password: String, expectedSession: Long): Boolean =
         vaultOperation {
@@ -549,7 +579,7 @@ object BitwardenVaultRepository {
     private val lockHandler by lazy { Handler(Looper.getMainLooper()) }
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_OFF && VaultBiometrics.enabled(context)) lock(context)
+            if (intent.action == Intent.ACTION_SCREEN_OFF && VaultBiometrics.requiresLock(context)) lock(context)
         }
     }
 
@@ -566,7 +596,7 @@ object BitwardenVaultRepository {
             val task = Runnable {
                 pendingLock = null
                 app.unregisterReceiver(screenOff)
-                if (VaultBiometrics.enabled(app)) lock(app)
+                if (VaultBiometrics.requiresLock(app)) lock(app)
             }
             pendingLock = task
             lockHandler.postDelayed(task, 1000)
@@ -583,9 +613,9 @@ object BitwardenVaultRepository {
             val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val original = sessionKey
             if (sessionId.value != expectedSession || original == null ||
-                prefs.getBoolean(VaultBiometrics.ENABLED, false) == enable
+                (prefs.getBoolean(VaultBiometrics.ENABLED, false) == enable && !prefs.getBoolean(VaultBiometrics.REBIND, false))
             ) return@vaultOperation BitwardenOperation.Failure("密码库状态已变化，请重试")
-            val raw = original.encryption + original.mac
+            val raw = original.forStorage()
             try {
                 val sealed = if (enable) VaultBiometrics.enroll(activity, prefs, raw) else null
                 currentCoroutineContext().ensureActive()
@@ -594,6 +624,7 @@ object BitwardenVaultRepository {
                     check(prefs.edit()
                         .remove("remembered_key")
                         .putBoolean(VaultBiometrics.ENABLED, enable)
+                        .remove(VaultBiometrics.REBIND)
                         .putString(VaultBiometrics.WRAPPED, sealed)
                         .commit())
                     if (!enable) VaultBiometrics.forgetKey()
@@ -622,12 +653,12 @@ object BitwardenVaultRepository {
             val raw = VaultBiometrics.open(activity, prefs, reason)
             try {
                 vaultOperation {
-                    check(raw.size == 64)
-                    val key = Key(raw.copyOfRange(0, 32), raw.copyOfRange(32, 64))
+                    val key = BitwardenCrypto.accountKey(raw)
                     var accepted = false
                     try {
-                        val sync = if (existing == null) readSync(activity) else null
-                        val items = sync?.let { decodeItems(it, key) }
+                        val sync = if (existing == null) readCheckedSync(activity) else null
+                        val projected = sync?.let { BitwardenV2.project(it, key) }
+                        val items = projected?.let { decodeItems(it, key) }
                         currentCoroutineContext().ensureActive()
                         synchronized(this) {
                             check(expectedSession == sessionId.value && sessionKey === existing)
@@ -635,7 +666,7 @@ object BitwardenVaultRepository {
                             if (existing != null) {
                                 check(sameKey(key, existing))
                             } else {
-                                replaceSession(key, requireNotNull(items), requireNotNull(sync))
+                                replaceSession(key, requireNotNull(items), requireNotNull(projected), requireNotNull(sync))
                                 accepted = true
                             }
                         }
@@ -645,6 +676,8 @@ object BitwardenVaultRepository {
             } finally { raw.fill(0) }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: CacheMismatch) {
+            BitwardenOperation.Failure("本机缓存与账户密钥不一致，请重新登录当前账户。")
         } catch (_: VaultBiometrics.Cancelled) {
             BitwardenOperation.Failure("生物识别未通过，可重试或输入主密码")
         } catch (_: Exception) {
@@ -672,7 +705,7 @@ object BitwardenVaultRepository {
         val snapshot = synchronized(this) {
             val key = sessionKey ?: return@vaultOperation null
             val raw = sessionSync ?: return@vaultOperation null
-            Triple(sessionId.value, Key(key.encryption.copyOf(), key.mac.copyOf()), raw)
+            Triple(sessionId.value, key.duplicate(), raw)
         }
         try {
             val sync = JSONObject(snapshot.third)
@@ -710,7 +743,7 @@ object BitwardenVaultRepository {
             val active = sessionKey ?: return@vaultOperation null
             val snapshot = sessionSync ?: return@vaultOperation null
             if (sessionId.value != expectedSessionId) return@vaultOperation null
-            Key(active.encryption.copyOf(), active.mac.copyOf()) to snapshot
+            active.duplicate() to snapshot
         }
         try {
             currentCoroutineContext().ensureActive()
@@ -943,14 +976,15 @@ object BitwardenVaultRepository {
             if (sessionId.value != expectedSessionId || active == null || cached == null) {
                 return@vaultOperation BitwardenOperation.Failure("密码库已锁定或账户已切换，请重新打开条目。")
             }
-            Triple(active, Key(active.encryption.copyOf(), active.mac.copyOf()), cached)
+            Triple(active, active.duplicate(), cached to checkNotNull(sessionWire))
         }
         var applied = false
         var sent = false
         try {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val endpoints = endpoints(prefs.getString("server", "").orEmpty())
-            val snapshot = JSONObject(current)
+            val snapshot = JSONObject(current.first)
+            val wire = if (key.versioned != null) JSONObject(current.second) else snapshot
             val accountId = snapshot.getJSONObject("profile").getString("id")
             val decryption = snapshot.optJSONObject("userDecryption")
             val keyId = decryption?.stringOrEmpty("userKeyId")?.ifBlank {
@@ -967,7 +1001,7 @@ object BitwardenVaultRepository {
                 require(action == VaultMutation.Save && entry.type == 1 && modifyLogin != null)
                 currentCoroutineContext().ensureActive()
                 val excluded = checkPasskeyExclusions(snapshot, key) || run {
-                    val latest = JSONObject(requestSync(endpoints, token))
+                    val latest = JSONObject(BitwardenV2.project(requestSync(endpoints, token), key))
                     val owner = latest.getJSONObject("profile")
                     require(owner.getString("id") == accountId && owner.stringOrEmpty("key") == encryptedKey)
                     checkPasskeyExclusions(latest, key)
@@ -976,6 +1010,7 @@ object BitwardenVaultRepository {
                     return@vaultOperation BitwardenOperation.Failure("该网站的通行密钥已存在，请使用已有通行密钥登录。")
                 }
             }
+            var prior: JSONObject? = null
             val original = if (entry.id.isEmpty()) null else {
                 require(VaultWrite.validId(entry.id))
                 val cached = snapshot.getJSONArray("ciphers")
@@ -984,12 +1019,22 @@ object BitwardenVaultRepository {
                 VaultWrite.validateRemote(entry, action, previous)
                 val remote = authorizedJson(endpoints.api + "/ciphers/${entry.id}", token)
                 VaultWrite.validateRemote(entry, action, remote)
-                val fresh = BitwardenEntryCodec.structured(remote)
-                if (fresh.stringOrEmpty("key") != previous.stringOrEmpty("key") ||
-                    fresh.getString("name") != BitwardenEntryCodec.structured(previous).getString("name")) throw StaleVaultItem()
-                fresh
+                if (key.versioned != null) {
+                    val rows = wire.getJSONArray("ciphers")
+                    val cachedWire = (0 until rows.length()).asSequence().map { rows.getJSONObject(it) }
+                        .singleOrNull { it.stringOrEmpty("id") == entry.id } ?: throw StaleVaultItem()
+                    if (!BitwardenV2.sameEnvelope(cachedWire, remote)) throw StaleVaultItem()
+                    prior = remote
+                    previous
+                } else {
+                    val fresh = BitwardenEntryCodec.structured(remote)
+                    if (fresh.stringOrEmpty("key") != previous.stringOrEmpty("key") ||
+                        fresh.getString("name") != BitwardenEntryCodec.structured(previous).getString("name")) throw StaleVaultItem()
+                    fresh
+                }
             }
-            val change = VaultWrite.prepare(action, entry, original, key, accountId, keyId, modifyLogin)
+            val edit = VaultWrite.prepare(action, entry, original, key, accountId, keyId, modifyLogin)
+            val change = BitwardenV2.seal(edit, wire, prior, key)
             val request = writeRequest(endpoints.api + change.path, token, change.method, change.body?.toString())
             currentCoroutineContext().ensureActive()
             check(sessionKey === originalKey && sessionId.value == expectedSessionId)
@@ -1000,14 +1045,19 @@ object BitwardenVaultRepository {
             val sync = JSONObject(syncJson)
             val updated = sync.getJSONObject("profile")
             require(updated.getString("id") == accountId && updated.stringOrEmpty("key") == encryptedKey)
-            VaultWrite.validateSync(action, entry, change, receipt, sync, key)
-            val items = decodeItems(syncJson, key)
+            val projected = BitwardenV2.project(syncJson, key)
+            if (key.versioned != null && action == VaultMutation.Save) {
+                BitwardenV2.validateSaved(entry, requireNotNull(change.body), receipt, sync, JSONObject(projected), key)
+            } else {
+                VaultWrite.validateSync(action, entry, change, receipt, sync, key)
+            }
+            val items = decodeItems(projected, key)
             synchronized(this) {
                 check(sessionKey === originalKey && sessionId.value == expectedSessionId)
                 writeSync(context, syncJson)
                 prefs.edit().putLong("last_sync", System.currentTimeMillis()).apply()
                 saveCounts(context, syncJson, items.size)
-                replaceSession(originalKey, items, syncJson)
+                replaceSession(originalKey, items, projected, syncJson)
             }
             BitwardenOperation.Success(countVaultItems(syncJson))
         } catch (_: StaleVaultItem) {
@@ -1169,7 +1219,21 @@ object BitwardenVaultRepository {
     private fun decryptField(value: String, key: Key): String =
         if (value.isEmpty()) "" else BitwardenCrypto.decryptString(value, key)
 
-    private fun writeSync(context: Context, syncJson: String) {
+    private class CacheMismatch : Exception()
+    private fun readCheckedSync(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val wire = readSync(context)
+        if (!BitwardenLogin.matchesProfile(wire, prefs.getString("profile_id", null),
+                prefs.getString("email", "").orEmpty(), prefs.getString("key_cipher", "").orEmpty())
+        ) throw CacheMismatch()
+        return wire
+    }
+
+    private fun syncFile(context: Context, alternate: Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getBoolean(ALTERNATE_SYNC, false)): AtomicFile =
+        AtomicFile(File(if (alternate) context.noBackupFilesDir else context.filesDir, SYNC_FILE))
+
+    private fun writeSync(context: Context, syncJson: String, file: AtomicFile = syncFile(context)) {
         val plain = syncJson.toByteArray(StandardCharsets.UTF_8)
         require(plain.size <= MAX_SYNC_BYTES) { "Sync response is too large" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -1178,7 +1242,6 @@ object BitwardenVaultRepository {
         plain.fill(0)
         val blob = cipher.iv + encrypted
         encrypted.fill(0)
-        val file = AtomicFile(File(context.filesDir, SYNC_FILE))
         var output: java.io.FileOutputStream? = null
         try {
             output = file.startWrite()
@@ -1193,7 +1256,7 @@ object BitwardenVaultRepository {
     }
 
     private fun readSync(context: Context): String {
-        val file = AtomicFile(File(context.filesDir, SYNC_FILE))
+        val file = syncFile(context)
         val blob = file.openRead().use { it.readBytes() }
         try {
             require(blob.size in 29..(MAX_SYNC_BYTES + 64)) { "Invalid local vault" }
@@ -1252,13 +1315,28 @@ object BitwardenVaultRepository {
         token: JSONObject,
         syncJson: String,
         itemCount: Int,
+        session: Key?,
     ) {
-        writeSync(context, syncJson)
         val accessToken = token.stringOrEmpty("access_token")
         val refreshToken = token.stringOrEmpty("refresh_token")
         val expiresAt = System.currentTimeMillis() + token.optLong("expires_in", 3600) * 1000
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("email", email)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val invalidate = prefs.getBoolean(VaultBiometrics.ENABLED, false) && (
+            prefs.getString("email", null) != email || prefs.getString("server", null) != server ||
+                prefs.getString("key_cipher", null) != keyCipher
+            )
+        val alternate = prefs.contains("key_cipher") && !prefs.getBoolean(ALTERNATE_SYNC, false)
+        val editor = prefs.edit().remove("remembered_key")
+            .putString("profile_id", JSONObject(syncJson).getJSONObject("profile").getString("id"))
+            .putBoolean(ALTERNATE_SYNC, alternate)
+        if (session != null && !VaultBiometrics.requiresLock(context)) {
+            editor.putString("remembered_key", wrappedSession(session))
+        }
+        if (invalidate) {
+            editor.remove(VaultBiometrics.WRAPPED).remove(VaultBiometrics.ENABLED)
+                .putBoolean(VaultBiometrics.REBIND, true)
+        }
+        editor.putString("email", email)
             .putString("server", server)
             .putString("client_id", BitwardenLogin.MOBILE)
             .putInt("kdf", params.type)
@@ -1274,8 +1352,11 @@ object BitwardenVaultRepository {
             .putInt("item_count", countVaultItems(syncJson))
             .putInt("login_count", countVaultItems(syncJson, 1))
             .putInt("autofill_count", itemCount)
-            .commit()
-            .also { check(it) { "Could not save Bitwarden account state" } }
+        // Swap the encrypted cache and the account keys in one preferences commit.
+        writeSync(context, syncJson, syncFile(context, alternate))
+        check(editor.commit()) { "Could not save Bitwarden account state" }
+        syncFile(context, !alternate).delete()
+        if (invalidate) VaultBiometrics.forgetKey()
     }
 
     private fun endpoints(raw: String): Endpoints = BitwardenLogin.endpoints(raw)
@@ -1286,13 +1367,14 @@ object BitwardenVaultRepository {
         uri.host?.removePrefix("www.").orEmpty()
     }.getOrDefault("")
 
-    private fun replaceSession(key: Key, items: List<BitwardenLoginItem>, syncJson: String) {
+    private fun replaceSession(key: Key, items: List<BitwardenLoginItem>, projected: String, wire: String) {
         synchronized(this) {
             val changed = sessionKey !== key
             if (changed) sessionKey?.clear()
             sessionKey = key
             sessionItems = items
-            sessionSync = syncJson
+            sessionSync = projected
+            sessionWire = wire
             if (changed) sessionChanges.value++
         }
     }

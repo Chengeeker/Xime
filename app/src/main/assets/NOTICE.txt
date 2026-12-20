@@ -66,3 +66,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+Bitwarden SDK (personal vault v2)
+================================================================================
+Copyright Bitwarden Inc. and contributors.
+https://github.com/bitwarden/sdk-internal/tree/69320d32075c0dc27a893e35ecaecbc7671b3e7e
+The open-source crates in this build are used under GPL-3.0-only.
+This independent client does not include code from the bitwarden_license directory.
+The SDK revision, JNI source and Cargo dependency versions are pinned in
+scripts/build-vault-android.py and app/src/main/rust/xime-vault/Cargo.lock.

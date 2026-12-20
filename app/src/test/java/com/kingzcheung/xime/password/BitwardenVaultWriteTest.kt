@@ -98,6 +98,35 @@ class BitwardenVaultWriteTest {
         reject { save(trash, deleted) }
     }
 
+    @Test fun remoteRestrictionsAreCheckedPerActionEvenAfterOpeningDetails() {
+        val active = save(login).body!!.saved()
+        val deleted = active.copy().put("deletedDate", revision)
+        val trash = entry(deleted)
+        for (partial in listOf("partialData", "partial")) {
+            reject { VaultWrite.validateRemote(entry(active), VaultMutation.Trash, active.copy().put(partial, true)) }
+            for (action in listOf(VaultMutation.Restore, VaultMutation.DeletePermanently)) {
+                reject { VaultWrite.validateRemote(trash, action, deleted.copy().put(partial, true)) }
+            }
+            val restricted = entry(deleted.copy().put(partial, true).put("favorite", true))
+            assertFalse(restricted.canManageTrash)
+            assertTrue(restricted.favorite)
+            assertEquals(revision, restricted.revision)
+        }
+        for (restore in listOf(true, false)) {
+            val remote = deleted.copy().put("permissions", JSONObject().put("restore", restore).put("delete", !restore))
+            val item = entry(remote)
+            assertTrue(item.canManageTrash)
+            assertEquals(restore, item.canRestore)
+            assertEquals(!restore, item.canDelete)
+            val allowed = if (restore) VaultMutation.Restore else VaultMutation.DeletePermanently
+            val denied = if (restore) VaultMutation.DeletePermanently else VaultMutation.Restore
+            VaultWrite.validateRemote(item, allowed, remote)
+            reject { VaultWrite.validateRemote(trash, denied, remote) }
+            reject { VaultWrite.validateRemote(item, denied, deleted) }
+        }
+        reject { VaultWrite.validateRemote(trash, VaultMutation.Restore, deleted.copy().put("permissions", "bad")) }
+    }
+
     @Test fun staleSessionDataAndUnauthorizedRowsCannotBeDeletedOrOverwritten() {
         val active = save(login).body!!.saved()
         val deleted = active.copy().put("deletedDate", revision)

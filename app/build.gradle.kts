@@ -305,3 +305,48 @@ dependencies {
         }
     }
 }
+
+abstract class VaultJni : Exec() {
+    @get:OutputDirectory abstract val libraries: DirectoryProperty
+}
+
+val vaultScript = rootProject.layout.projectDirectory.file("scripts/build-vault-android.py")
+val vaultBridge = layout.projectDirectory.dir("src/main/rust/xime-vault")
+val vaultWork = layout.buildDirectory.dir("xime-bitwarden")
+val vaultNdk = androidComponents.sdkComponents.ndkDirectory
+val vaultPython = providers.environmentVariable("XIME_PYTHON").getOrElse(
+    if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+)
+val vaultOffline = gradle.startParameter.isOffline ||
+    providers.environmentVariable("XIME_BITWARDEN_OFFLINE").orNull == "1"
+val vaultCommand = listOf(vaultPython, vaultScript.asFile.absolutePath, "--work", vaultWork.get().asFile.absolutePath) +
+    if (vaultOffline) listOf("--offline") else emptyList()
+
+// Even an up-to-date .so must not silently accept a substituted or modified local checkout.
+val verifyVaultSdk = tasks.register<Exec>("verifyVaultSdk") {
+    commandLine(vaultCommand + "--verify-sdk")
+}
+
+androidComponents.onVariants { variant ->
+    val abis = variant.outputs.flatMap { it.filters }
+        .filter { it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI }
+        .map { it.identifier }.distinct().sorted().ifEmpty { listOf("arm64-v8a") }
+    val suffix = abis.joinToString("_") { it.replace("-", "") }
+    val buildVault = tasks.register<VaultJni>("build${variant.name.replaceFirstChar { it.uppercaseChar() }}VaultJni_$suffix") {
+        dependsOn(verifyVaultSdk)
+        inputs.file(vaultScript).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.dir(vaultBridge).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.file(vaultNdk.map { it.file("source.properties") })
+        inputs.property("abis", abis)
+        inputs.property("sdkDir", providers.environmentVariable("XIME_BITWARDEN_SDK_DIR").orElse(""))
+        inputs.property("rustc", providers.exec { commandLine("rustc", "-Vv") }.standardOutput.asText)
+        commandLine(vaultCommand + listOf("--source", vaultBridge.asFile.absolutePath))
+        val output = libraries
+        val toolchain = vaultNdk
+        argumentProviders.add(org.gradle.process.CommandLineArgumentProvider {
+            listOf("--ndk", toolchain.get().asFile.absolutePath,
+                "--out", output.get().asFile.absolutePath, "--abi") + abis
+        })
+    }
+    checkNotNull(variant.sources.jniLibs).addGeneratedSourceDirectory(buildVault, VaultJni::libraries)
+}

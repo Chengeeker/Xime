@@ -178,7 +178,7 @@ internal object BitwardenLogin {
         val parallelism = value("parallelism", "kdfParallelism", 4)
         val salt = response.stringOrEmpty("salt", response.stringOrEmpty("Salt")).takeIf { it.isNotBlank() }
         require(type in 0..1 && iterations in 1..5_000_000)
-        require(type != 1 || iterations <= 100 && memory in 8..512 && parallelism in 1..16)
+        require(type != 1 || iterations <= 100 && memory in 8..1024 && parallelism in 1..16)
         require(salt == null || salt.length <= 256)
         return Kdf(type, iterations, memory, parallelism, salt)
     }

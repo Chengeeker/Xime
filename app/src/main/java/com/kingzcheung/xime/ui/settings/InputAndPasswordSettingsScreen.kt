@@ -417,10 +417,20 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                         SettingsToggleItem(
                                             icon = Icons.Outlined.Lock,
                                             title = "生物识别解锁",
-                                            subtitle = "使用本机强生物识别验证，离开密码库或锁屏时自动锁定",
+                                            subtitle = if (status.biometricRebind) {
+                                                "账户密钥已更新，请重新开启生物识别。离开密码库或锁屏仍会自动锁定。"
+                                            } else "使用本机强生物识别验证，离开密码库或锁屏时自动锁定",
                                             checked = status.biometric,
                                             onCheckedChange = { if (!busy && activity != null) biometricChange = it },
                                         )
+                                        if (status.biometricRebind) {
+                                            SettingsItem(
+                                                icon = Icons.Outlined.Lock,
+                                                title = "取消重新绑定",
+                                                subtitle = "验证主密码后关闭离开时自动锁定",
+                                                onClick = { if (!busy && activity != null) biometricChange = false },
+                                            )
+                                        }
                                         SettingsItem(
                                             icon = Icons.Outlined.Lock,
                                             title = "锁定密码库",
@@ -435,6 +445,10 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
                                     }
                                     TextButton(
                                         onClick = hapticAction {
+                                            if (status.unlocked && (status.biometric || status.biometricRebind)) {
+                                                BitwardenVaultRepository.lock(appContext)
+                                                refreshAccount()
+                                            }
                                             clearCredentials()
                                             reauthenticate = true
                                             message = ""
@@ -606,7 +620,11 @@ fun PasswordSettingsContent(onBack: () -> Unit) {
         var proof by remember(session, enable) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { biometricChange = null },
-            title = { Text(if (enable) "开启生物识别解锁" else "关闭生物识别解锁") },
+            title = { Text(when {
+                enable -> "开启生物识别解锁"
+                status.biometricRebind -> "取消重新绑定"
+                else -> "关闭生物识别解锁"
+            }) },
             text = {
                 VaultTextInput {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

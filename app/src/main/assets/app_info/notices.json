@@ -248,5 +248,65 @@
     "name": "设备同步 · zmij",
     "license": "Rust 依赖与许可 · 1 项",
     "path": "app_info/p2p-12.txt"
+  },
+  {
+    "name": "Bitwarden SDK 4.0.0",
+    "license": "GPL-3.0-only · 个人密码库",
+    "path": "app_info/vault-sdk.txt"
+  },
+  {
+    "name": "密码库 · Rust 依赖",
+    "license": "许可证索引 · 246 项",
+    "path": "app_info/vault-index.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 001–005",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-01.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 006–011",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-02.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 012–016",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-03.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 017–021",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-04.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 022–026",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-05.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 027–030",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-06.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 031–049",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-07.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 050–095",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-08.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 096–146",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-09.txt"
+  },
+  {
+    "name": "密码库 · 许可原文 147–166",
+    "license": "Rust 依赖与版权声明",
+    "path": "app_info/vault-10.txt"
   }
 ]

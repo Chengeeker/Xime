@@ -312,12 +312,12 @@ internal fun VaultWorkspace(
             entry.passkeys.any { it === key } && owner.lifecycle.currentState == Lifecycle.State.RESUMED
         ) onRemoveKey(entry, key)
     }
-    fun canRecycle(entry: BitwardenVaultEntry): Boolean = active && state.unlocked && !state.busy &&
+    fun canRecycle(entry: BitwardenVaultEntry, erase: Boolean): Boolean = active && state.unlocked && !state.busy &&
         generation == state.generation && state.contents === current && state.viewingEntry === entry &&
-        state.draft == null && entry.deleted && entry.canManageTrash && !state.checkBeforeRetry &&
+        state.draft == null && entry.deleted && (if (erase) entry.canDelete else entry.canRestore) && !state.checkBeforeRetry &&
         current?.entries?.any { it === entry } == true && owner.lifecycle.currentState == Lifecycle.State.RESUMED
     fun requestRecycle(entry: BitwardenVaultEntry, erase: Boolean) {
-        if (recycle == null && canRecycle(entry)) recycle = RecycleRequest(entry, erase)
+        if (recycle == null && canRecycle(entry, erase)) recycle = RecycleRequest(entry, erase)
     }
     val controls = remember(editor, draft?.id, draft?.type) { VaultEditorControls() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { controls.reset() }
@@ -451,7 +451,7 @@ internal fun VaultWorkspace(
             },
             confirmButton = {
                 TextButton(onClick = hapticAction {
-                    if (recycle === request && canRecycle(request.item)) {
+                    if (recycle === request && canRecycle(request.item, erase)) {
                         dismiss()
                         onRecycle(request.item, erase)
                     }

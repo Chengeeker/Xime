@@ -20,9 +20,12 @@ internal data class BitwardenVaultEntry(
     val folderId: String = "",
     val archived: Boolean = false,
     val deleted: Boolean = false,
-    val canManageTrash: Boolean = false,
     val passkeys: List<VaultKeySummary> = emptyList(),
-)
+    val canDelete: Boolean = !deleted && unavailableReason.isEmpty(),
+    val canRestore: Boolean = false,
+) {
+    val canManageTrash: Boolean get() = deleted && (canDelete || canRestore)
+}
 
 internal data class VaultKeySummary(val id: String, val rpId: String, val account: String, val date: String)
 
@@ -63,7 +66,7 @@ internal object BitwardenEntryCodec {
 
     // 官方服务既可返回平铺字段，也可在 data 里重复提供 PascalCase 的加密字段。
     fun structured(cipher: JSONObject): JSONObject {
-        require(cipher.isNull("partialData")) { "条目缺少完整数据" }
+        require(cipher.isNull("partialData") && !cipher.optBoolean("partial", false)) { "条目缺少完整数据" }
         val sectionName = sections[cipher.optInt("type")] ?: return cipher
         val raw = cipher.opt("data")
         if (raw == null || raw === JSONObject.NULL || raw == "") return cipher
@@ -139,6 +142,7 @@ internal object BitwardenEntryCodec {
                 id = cipher.getString("id"), type = type,
                 title = title, notes = plain(cipher.stringOrEmpty("notes")),
                 values = fields.getValue(type).keys.associateWith { plain(section.stringOrEmpty(it)) },
+                canDelete = cipher.permitsVaultAction("delete"),
                 uris = if (type == 1) readUris(section, key) else emptyList(),
                 passkeys = if (type == 1) BitwardenPasskeys.metadata(cipher, userKey).map {
                     VaultKeySummary(it.credentialId, it.rpId, it.userName.ifBlank { it.userDisplayName }, it.createdAt.take(10))
@@ -173,13 +177,19 @@ internal object BitwardenEntryCodec {
                     else -> "条目解密失败；已保留同步数据，请重新同步或检查账户密钥"
                 },
             )
-            val canManage = deleted && entry.unavailableReason.isEmpty() && entry.revision.isNotBlank() &&
-                cipher.optJSONObject("permissions")?.let { it.optBoolean("restore", true) && it.optBoolean("delete", true) } != false
+            val editable = entry.unavailableReason.isEmpty() && entry.revision.isNotBlank()
+            val canRestore = deleted && editable && cipher.permitsVaultAction("restore")
+            val canDelete = editable && cipher.permitsVaultAction("delete")
             entry.copy(
+                favorite = cipher.optBoolean("favorite"), revision = cipher.stringOrEmpty("revisionDate"),
                 folderId = cipher.stringOrEmpty("folderId"), archived = !cipher.isNull("archivedDate"),
-                deleted = deleted, canManageTrash = canManage,
+                deleted = deleted, canRestore = canRestore, canDelete = canDelete,
                 unavailableReason = if (deleted && entry.unavailableReason.isEmpty()) {
-                    if (canManage) "此条目在回收站中，恢复后可以编辑" else "回收站条目缺少操作权限或版本信息"
+                    when {
+                        canRestore -> "此条目在回收站中，恢复后可以编辑"
+                        canDelete -> "此条目仅允许永久删除"
+                        else -> "回收站条目缺少操作权限或版本信息"
+                    }
                 } else entry.unavailableReason,
             )
         }.sortedWith(compareByDescending<BitwardenVaultEntry> { it.favorite }.thenBy { it.title.lowercase(java.util.Locale.ROOT) })
@@ -249,17 +259,25 @@ internal object BitwardenEntryCodec {
                     }
                     section.put("passwordRevisionDate", now)
                 }
-                val previousUris = oldLogin?.let { uriObjects(it, key) }.orEmpty().groupBy { it.first }
-                val uris = JSONArray()
-                entry.uris.filter(String::isNotBlank).distinct().forEach { uri ->
-                    val existing = previousUris[uri].orEmpty().map { it.second }
-                    val targets = existing.ifEmpty { listOf(JSONObject().put("uri", encrypted(uri)).put("match", JSONObject.NULL)) }
-                    for (target in targets) {
-                        uris.put(target.put("uriChecksum", encrypted(uriChecksum(uri))))
+                val previousRows = oldLogin?.let { uriObjects(it, key) }.orEmpty()
+                val requested = entry.uris.filter(String::isNotBlank).distinct()
+                // An unchanged list may contain A/B/A matches, empty rows and future per-URI properties.
+                val keepRows = (oldLogin?.optJSONArray("uris")?.length() ?: 0) > 0 &&
+                    previousRows.map { it.first }.filter(String::isNotBlank).distinct() == requested &&
+                    previousRows.all { it.second.stringOrEmpty("uriChecksum").isNotBlank() }
+                if (!keepRows) {
+                    val byUri = previousRows.groupBy { it.first }
+                    val uris = JSONArray()
+                    requested.forEach { uri ->
+                        val existing = byUri[uri].orEmpty().map { it.second }
+                        val targets = existing.ifEmpty { listOf(JSONObject().put("uri", encrypted(uri)).put("match", JSONObject.NULL)) }
+                        for (target in targets) {
+                            uris.put(target.put("uriChecksum", encrypted(uriChecksum(uri))))
+                        }
                     }
+                    section.put("uris", uris)
                 }
                 section.remove("uri")
-                section.put("uris", uris)
             }
             if (entry.type == 2) section.put("type", 0)
             cipher.put(sectionName, section)
@@ -307,6 +325,7 @@ internal object BitwardenEntryCodec {
         requireChecksum: Boolean = false,
     ): List<String> = uriObjects(login, key).mapNotNull { (uri, row) ->
         // Android only reports the origin for web forms.
+        if (uri.isBlank()) return@mapNotNull null
         if (!forFill) return@mapNotNull uri
         if (requireChecksum && row.stringOrEmpty("uriChecksum").isBlank()) return@mapNotNull null
         when (if (row.isNull("match")) 0 else row.optInt("match", -1)) {
@@ -319,6 +338,13 @@ internal object BitwardenEntryCodec {
 
     fun itemKey(cipher: JSONObject, userKey: BitwardenCrypto.Key): BitwardenCrypto.Key =
         cipher.stringOrEmpty("key").takeIf(String::isNotBlank)?.let { BitwardenCrypto.decryptUserKey(it, userKey) } ?: userKey
+}
+
+internal fun JSONObject.permitsVaultAction(action: String): Boolean {
+    if (isNull("permissions")) return true
+    val permissions = optJSONObject("permissions") ?: return false
+    return permissions.opt("delete") is Boolean && permissions.opt("restore") is Boolean &&
+        permissions.opt(action) == true
 }
 
 internal fun JSONObject.isTrashed(): Boolean = optBoolean("deleted") || !isNull("deletedDate")

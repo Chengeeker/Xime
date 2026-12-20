@@ -30,12 +30,18 @@ import kotlin.coroutines.resume
 /** Only the individually authenticated device key can unwrap this account's key. */
 internal object VaultBiometrics {
     const val ENABLED = "biometric_enabled"
+    const val REBIND = "biometric_rebind"
     const val WRAPPED = "biometric_vault_key"
     private const val ALIAS = "xime.vault.biometric.1"
     private const val MODE = "AES/GCM/NoPadding"
 
     fun enabled(context: Context) = context.getSharedPreferences(BitwardenVaultRepository.PREFS, Context.MODE_PRIVATE)
         .getBoolean(ENABLED, false)
+
+    fun requiresLock(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(BitwardenVaultRepository.PREFS, Context.MODE_PRIVATE)
+        return prefs.getBoolean(ENABLED, false) || prefs.getBoolean(REBIND, false)
+    }
 
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
@@ -67,7 +73,7 @@ internal object VaultBiometrics {
         }.toByteArray())
 
     suspend fun enroll(activity: Activity, prefs: SharedPreferences, value: ByteArray): String {
-        require(value.size == 64)
+        require(value.size in 64..1024)
         val cipher = Cipher.getInstance(MODE).apply { init(Cipher.ENCRYPT_MODE, newKey()) }
         require(cipher.iv.size == 12)
         val associated = account(prefs)
@@ -79,7 +85,7 @@ internal object VaultBiometrics {
     suspend fun open(activity: Activity, prefs: SharedPreferences, reason: String): ByteArray {
         check(prefs.getBoolean(ENABLED, false))
         val sealed = Base64.getDecoder().decode(requireNotNull(prefs.getString(WRAPPED, null)))
-        require(sealed.size == 12 + 64 + 16)
+        require(sealed.size - 12 - 16 in 64..1024)
         val cipher = Cipher.getInstance(MODE).apply {
             init(Cipher.DECRYPT_MODE, store().getKey(ALIAS, null) as SecretKey, GCMParameterSpec(128, sealed, 0, 12))
         }

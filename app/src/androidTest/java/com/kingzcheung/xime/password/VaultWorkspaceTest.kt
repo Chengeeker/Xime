@@ -53,7 +53,7 @@ class VaultWorkspaceTest {
         BitwardenVaultEntry("f", 4, "工作身份"),
         BitwardenVaultEntry("g", 5, "密钥", unavailableReason = "该类型暂不可读"),
         BitwardenVaultEntry("h", title = "隐藏的归档", archived = true),
-        BitwardenVaultEntry("i", title = "已删除", deleted = true, canManageTrash = true, unavailableReason = "回收站条目"),
+        BitwardenVaultEntry("i", title = "已删除", deleted = true, canDelete = true, canRestore = true, unavailableReason = "回收站条目"),
     ) + List(15) { BitwardenVaultEntry("item$it", title = "工作空间 ${it + 1}", folderId = "f2") }
 
     private fun present(narrow: Boolean = false) {
@@ -338,6 +338,22 @@ class VaultWorkspaceTest {
             confirm()
             assertEquals("newly-entered", state.draft?.values?.get("password"))
         }
+    }
+
+    @Test fun restoreOnlyItemCannotRequestPermanentDeletion() {
+        present()
+        compose.runOnIdle {
+            val current = requireNotNull(state.contents)
+            state.contents = VaultContents(current.sessionId, items.map {
+                if (it.deleted) it.copy(canDelete = false) else it
+            }, current.folders)
+            state.filter = trash
+        }
+        text("已删除").performClick()
+        text("永久删除").assertDoesNotExist()
+        text("恢复条目").performClick()
+        text("确认恢复").performClick()
+        compose.runOnIdle { assertEquals(listOf("i" to false), recycled) }
     }
 
     @Test fun recycleIsExplicitAndConfinedToDeletedItem() {

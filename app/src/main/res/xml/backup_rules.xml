@@ -14,5 +14,8 @@
     <exclude domain="file" path="dictionary-packs/previous/" />
     <!-- AndroidKeyStore-bound tokens and encrypted Bitwarden cache cannot be restored independently. -->
     <exclude domain="file" path="bitwarden-sync.enc" />
+    <exclude domain="file" path="bitwarden-sync.enc.new" />
+    <exclude domain="file" path="bitwarden-sync.enc.bak" />
+    <exclude domain="sharedpref" path="xime_bitwarden_vault.xml.bak" />
     <exclude domain="sharedpref" path="xime_bitwarden_vault.xml" />
 </full-backup-content>

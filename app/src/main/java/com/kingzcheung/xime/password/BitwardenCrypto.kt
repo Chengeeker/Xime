@@ -18,11 +18,37 @@ internal object BitwardenCrypto {
     private const val KEY_BYTES = 32
     private val argon2 by lazy { Argon2Kt() }
 
-    data class Key(val encryption: ByteArray, val mac: ByteArray) {
+    class Key(val encryption: ByteArray, val mac: ByteArray, val versioned: ByteArray? = null) {
         fun clear() {
             encryption.fill(0)
             mac.fill(0)
+            versioned?.fill(0)
         }
+
+        fun duplicate() = Key(encryption.copyOf(), mac.copyOf(), versioned?.copyOf())
+        fun forStorage() = versioned?.copyOf() ?: (encryption + mac)
+
+        fun sameAccountKey(other: Key): Boolean {
+            val current = versioned
+            val expected = other.versioned
+            if (current != null || expected != null) {
+                return current != null && expected != null && MessageDigest.isEqual(current, expected)
+            }
+            return MessageDigest.isEqual(encryption, other.encryption) and MessageDigest.isEqual(mac, other.mac)
+        }
+    }
+
+    fun accountKey(raw: ByteArray): Key {
+        require(raw.size in 64..1024)
+        if (raw.size == 64) return Key(raw.copyOfRange(0, 32), raw.copyOfRange(32, 64))
+        // v2 is authenticated by the SDK. These random keys protect the in-memory editor view only.
+        val random = SecureRandom()
+        return Key(ByteArray(32).also(random::nextBytes), ByteArray(32).also(random::nextBytes), raw.copyOf())
+    }
+
+    fun decryptAccountKey(encrypted: String, masterKey: Key): Key {
+        val plain = decrypt(encrypted, masterKey)
+        return try { accountKey(plain) } finally { plain.fill(0) }
     }
 
     fun deriveMasterKey(
@@ -36,7 +62,7 @@ internal object BitwardenCrypto {
             return when (kdf) {
                 0 -> pbkdf2(passwordBytes, emailBytes, iterations)
                 1 -> {
-                    require(memoryMb in 8..512 && parallelism in 1..16) { "Unsupported Bitwarden Argon2 parameters" }
+                    require(memoryMb in 8..1024 && parallelism in 1..16) { "Unsupported Bitwarden Argon2 parameters" }
                     val salt = MessageDigest.getInstance("SHA-256").digest(emailBytes)
                     val passwordBuffer = ByteBuffer.allocateDirect(passwordBytes.size).put(passwordBytes).apply { flip() }
                     val saltBuffer = ByteBuffer.allocateDirect(salt.size).put(salt).apply { flip() }

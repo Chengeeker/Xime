@@ -1,0 +1,29 @@
+[package]
+name = "xime-bitwarden-v2"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.0"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "xime_vault"
+path = "lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21.1", default-features = false }
+zeroize = "1"
+chrono = { version = "0.4", default-features = false }
+# sdk-internal at 69320d32075c0dc27a893e35ecaecbc7671b3e7e
+bitwarden-crypto = { version = "=4.0.0", default-features = false, path = "../sdk-bw/crates/bitwarden-crypto" }
+bitwarden-encoding = { version = "=4.0.0", default-features = false, path = "../sdk-bw/crates/bitwarden-encoding" }
+ciborium = "0.2.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

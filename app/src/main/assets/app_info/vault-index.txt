@@ -1,0 +1,993 @@
+密码库原生依赖 · arm64-v8a
+
+本页按构建目标列出依赖、版本及上游许可。编号对应本清单的「密码库 · 许可原文」，已有相同全文的条目使用原名称。SDK 组件另见「Bitwarden SDK 4.0.0」。
+
+jni 0.22.4、jni-macros 0.22.4、jni-sys-macros 0.4.1 和 rustls-platform-verifier-android 0.1.1 采用其提供的 Apache-2.0 选项。
+
+Android 目标组件 · 215 项
+
+aead 0.6.1 · MIT OR Apache-2.0
+https://crates.io/crates/aead/0.6.1
+许可原文 001，「设备同步 · aead – bytes」
+
+aes 0.9.4 · MIT OR Apache-2.0
+https://crates.io/crates/aes/0.9.4
+许可原文 002、035
+
+aes-gcm 0.11.1 · Apache-2.0 OR MIT
+https://crates.io/crates/aes-gcm/0.11.1
+许可原文 002，「设备同步 · cesu8 – chacha20」
+
+android_system_properties 0.1.7 · MIT OR Apache-2.0
+https://crates.io/crates/android_system_properties/0.1.7
+许可原文 003、036
+
+anstyle 1.0.15 · MIT OR Apache-2.0
+https://crates.io/crates/anstyle/1.0.15
+许可原文 004、037
+
+anyhow 1.0.105 · MIT OR Apache-2.0
+https://crates.io/crates/anyhow/1.0.105
+许可原文 005，「设备同步 · aead – bytes」
+
+argon2 0.6.0 · MIT OR Apache-2.0
+https://crates.io/crates/argon2/0.6.0
+许可原文 002、038
+
+atomic-waker 1.1.2 · Apache-2.0 OR MIT
+https://crates.io/crates/atomic-waker/1.1.2
+许可原文 006、007，「设备同步 · aead – bytes」
+
+base16ct 1.0.0 · Apache-2.0 OR MIT
+https://crates.io/crates/base16ct/1.0.0
+许可原文 002、039
+
+base64 0.23.1 · MIT OR Apache-2.0
+https://crates.io/crates/base64/0.23.1
+许可原文 006，「设备同步 · aead – bytes」
+
+base64ct 1.8.3 · Apache-2.0 OR MIT
+https://crates.io/crates/base64ct/1.8.3
+许可原文 002、040
+
+bitflags 2.13.2 · MIT OR Apache-2.0
+https://crates.io/crates/bitflags/2.13.2
+许可原文 006，「设备同步 · digest – getrandom」
+
+blake2 0.11.0 · MIT OR Apache-2.0
+https://crates.io/crates/blake2/0.11.0
+许可原文 002、041
+
+block-buffer 0.12.2 · MIT OR Apache-2.0
+https://crates.io/crates/block-buffer/0.12.2
+许可原文 002，「设备同步 · aead – bytes」
+
+block-padding 0.4.2 · MIT OR Apache-2.0
+https://crates.io/crates/block-padding/0.4.2
+许可原文 002，「设备同步 · aead – bytes」
+
+bytes 1.12.2 · MIT
+https://crates.io/crates/bytes/1.12.2
+「设备同步 · aead – bytes」
+
+cbc 0.2.1 · MIT OR Apache-2.0
+https://crates.io/crates/cbc/0.2.1
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+cesu8 1.1.0 · Apache-2.0/MIT
+https://crates.io/crates/cesu8/1.1.0
+许可原文 008，「设备同步 · cesu8 – chacha20」
+
+cfg-if 1.0.5 · MIT OR Apache-2.0
+https://crates.io/crates/cfg-if/1.0.5
+许可原文 006，「设备同步 · cesu8 – chacha20」
+
+chacha20 0.10.2 · MIT OR Apache-2.0
+https://crates.io/crates/chacha20/0.10.2
+许可原文 002，「设备同步 · cesu8 – chacha20」
+
+chacha20poly1305 0.11.0 · Apache-2.0 OR MIT
+https://crates.io/crates/chacha20poly1305/0.11.0
+许可原文 002，「设备同步 · cesu8 – chacha20」
+
+chrono 0.4.45 · MIT OR Apache-2.0
+https://crates.io/crates/chrono/0.4.45
+许可原文 042
+
+ciborium 0.2.2 · Apache-2.0
+https://crates.io/crates/ciborium/0.2.2
+「Apache License 2.0」
+
+ciborium-io 0.2.2 · Apache-2.0
+https://crates.io/crates/ciborium-io/0.2.2
+「Apache License 2.0」
+
+ciborium-ll 0.2.2 · Apache-2.0
+https://crates.io/crates/ciborium-ll/0.2.2
+「Apache License 2.0」
+
+cipher 0.5.2 · MIT OR Apache-2.0
+https://crates.io/crates/cipher/0.5.2
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+cmov 0.5.4 · Apache-2.0 OR MIT
+https://crates.io/crates/cmov/0.5.4
+许可原文 009，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+combine 4.6.10 · MIT
+https://crates.io/crates/combine/4.6.10
+「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+const-oid 0.10.3 · Apache-2.0 OR MIT
+https://crates.io/crates/const-oid/0.10.3
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+coset 0.4.2 · Apache-2.0
+https://crates.io/crates/coset/0.4.2
+许可原文 009、043
+
+cpubits 0.1.1 · MIT OR Apache-2.0
+https://crates.io/crates/cpubits/0.1.1
+许可原文 002、044
+
+cpufeatures 0.3.2 · MIT OR Apache-2.0
+https://crates.io/crates/cpufeatures/0.3.2
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+crossbeam-deque 0.8.8 · MIT OR Apache-2.0
+https://crates.io/crates/crossbeam-deque/0.8.8
+许可原文 006、045
+
+crossbeam-epoch 0.9.21 · MIT OR Apache-2.0
+https://crates.io/crates/crossbeam-epoch/0.9.21
+许可原文 006、045
+
+crossbeam-utils 0.8.23 · MIT OR Apache-2.0
+https://crates.io/crates/crossbeam-utils/0.8.23
+许可原文 006、045
+
+crypto-bigint 0.7.12 · Apache-2.0 OR MIT
+https://crates.io/crates/crypto-bigint/0.7.12
+许可原文 002、038
+
+crypto-common 0.2.2 · MIT OR Apache-2.0
+https://crates.io/crates/crypto-common/0.2.2
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+crypto-primes 0.7.2 · Apache-2.0 OR MIT
+https://crates.io/crates/crypto-primes/0.7.2
+许可原文 046，「Apache License 2.0」
+
+cshake 0.2.1 · MIT OR Apache-2.0
+https://crates.io/crates/cshake/0.2.1
+许可原文 002、047
+
+ctr 0.10.1 · MIT OR Apache-2.0
+https://crates.io/crates/ctr/0.10.1
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+ctutils 0.4.9 · Apache-2.0 OR MIT
+https://crates.io/crates/ctutils/0.4.9
+许可原文 009，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+curve25519-dalek 5.1.0 · BSD-3-Clause
+https://crates.io/crates/curve25519-dalek/5.1.0
+许可原文 048
+
+data-encoding 2.11.1 · MIT
+https://crates.io/crates/data-encoding/2.11.1
+许可原文 050
+
+data-encoding-macro 0.1.21 · MIT
+https://crates.io/crates/data-encoding-macro/0.1.21
+许可原文 050
+
+der 0.8.3 · Apache-2.0 OR MIT
+https://crates.io/crates/der/0.8.3
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+digest 0.11.3 · MIT OR Apache-2.0
+https://crates.io/crates/digest/0.11.3
+许可原文 002，「设备同步 · digest – getrandom」
+
+downcast 0.11.0 · MIT
+https://crates.io/crates/downcast/0.11.0
+许可原文 051
+
+dyn-clone 1.0.20 · MIT OR Apache-2.0
+https://crates.io/crates/dyn-clone/1.0.20
+许可原文 005，「设备同步 · aead – bytes」
+
+ecdsa 0.17.1 · Apache-2.0 OR MIT
+https://crates.io/crates/ecdsa/0.17.1
+许可原文 010，「设备同步 · digest – getrandom」
+
+ed25519 3.0.0 · Apache-2.0 OR MIT
+https://crates.io/crates/ed25519/3.0.0
+许可原文 010，「设备同步 · digest – getrandom」
+
+ed25519-dalek 3.0.0 · BSD-3-Clause
+https://crates.io/crates/ed25519-dalek/3.0.0
+许可原文 052
+
+either 1.19.0 · MIT OR Apache-2.0
+https://crates.io/crates/either/1.19.0
+许可原文 006、053
+
+elliptic-curve 0.14.3 · Apache-2.0 OR MIT
+https://crates.io/crates/elliptic-curve/0.14.3
+许可原文 002、054
+
+equivalent 1.0.3 · Apache-2.0 OR MIT
+https://crates.io/crates/equivalent/1.0.3
+许可原文 006、055
+
+ff 0.14.0 · MIT/Apache-2.0
+https://crates.io/crates/ff/0.14.0
+许可原文 011、056
+
+fnv 1.0.7 · Apache-2.0 / MIT
+https://crates.io/crates/fnv/1.0.7
+许可原文 006、057
+
+form_urlencoded 1.2.3 · MIT OR Apache-2.0
+https://crates.io/crates/form_urlencoded/1.2.3
+许可原文 006、058
+
+fragile 2.1.0 · Apache-2.0
+https://crates.io/crates/fragile/2.1.0
+许可原文 009
+
+futures-channel 0.3.34 · MIT OR Apache-2.0
+https://crates.io/crates/futures-channel/0.3.34
+许可原文 012、059
+
+futures-core 0.3.34 · MIT OR Apache-2.0
+https://crates.io/crates/futures-core/0.3.34
+许可原文 012、059
+
+futures-sink 0.3.34 · MIT OR Apache-2.0
+https://crates.io/crates/futures-sink/0.3.34
+许可原文 012、059
+
+futures-task 0.3.34 · MIT OR Apache-2.0
+https://crates.io/crates/futures-task/0.3.34
+许可原文 012、059
+
+futures-util 0.3.34 · MIT OR Apache-2.0
+https://crates.io/crates/futures-util/0.3.34
+许可原文 012、059
+
+getrandom 0.2.17 · MIT OR Apache-2.0
+https://crates.io/crates/getrandom/0.2.17
+许可原文 013，「设备同步 · digest – getrandom」
+
+getrandom 0.4.4 · MIT OR Apache-2.0
+https://crates.io/crates/getrandom/0.4.4
+许可原文 013，「设备同步 · getrandom – hybrid-array」
+
+ghash 0.6.0 · Apache-2.0 OR MIT
+https://crates.io/crates/ghash/0.6.0
+许可原文 002，「设备同步 · cesu8 – chacha20」
+
+group 0.14.0 · MIT/Apache-2.0
+https://crates.io/crates/group/0.14.0
+许可原文 006、014，「设备同步 · aead – bytes」
+
+h2 0.4.21 · MIT
+https://crates.io/crates/h2/0.4.21
+许可原文 060
+
+half 2.7.1 · MIT OR Apache-2.0
+https://crates.io/crates/half/2.7.1
+许可原文 061，「Apache License 2.0」
+
+hashbrown 0.17.2 · MIT OR Apache-2.0
+https://crates.io/crates/hashbrown/0.17.2
+许可原文 006、062
+
+hex 0.4.3 · MIT OR Apache-2.0
+https://crates.io/crates/hex/0.4.3
+许可原文 004，「设备同步 · getrandom – hybrid-array」
+
+hkdf 0.13.0 · MIT OR Apache-2.0
+https://crates.io/crates/hkdf/0.13.0
+许可原文 015，「设备同步 · getrandom – hybrid-array」
+
+hmac 0.13.0 · MIT OR Apache-2.0
+https://crates.io/crates/hmac/0.13.0
+许可原文 002，「设备同步 · aead – bytes」
+
+http 1.6.0 · MIT OR Apache-2.0
+https://crates.io/crates/http/1.6.0
+许可原文 016、063
+
+http-body 1.1.0 · MIT
+https://crates.io/crates/http-body/1.1.0
+许可原文 064
+
+http-body-util 0.1.5 · MIT
+https://crates.io/crates/http-body-util/0.1.5
+许可原文 064
+
+httparse 1.10.1 · MIT OR Apache-2.0
+https://crates.io/crates/httparse/1.10.1
+许可原文 006、065
+
+hybrid-array 0.4.16 · MIT OR Apache-2.0
+https://crates.io/crates/hybrid-array/0.4.16
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+hyper 1.13.1 · MIT
+https://crates.io/crates/hyper/1.13.1
+许可原文 066
+
+hyper-rustls 0.27.10 · Apache-2.0 OR ISC OR MIT
+https://crates.io/crates/hyper-rustls/0.27.10
+许可原文 006、067、068
+
+hyper-util 0.1.22 · MIT
+https://crates.io/crates/hyper-util/0.1.22
+许可原文 069
+
+iana-time-zone 0.1.65 · MIT OR Apache-2.0
+https://crates.io/crates/iana-time-zone/0.1.65
+许可原文 017、070
+
+icu_collections 2.4.0 · Unicode-3.0
+https://crates.io/crates/icu_collections/2.4.0
+许可原文 071
+
+icu_locale_core 2.4.0 · Unicode-3.0
+https://crates.io/crates/icu_locale_core/2.4.0
+许可原文 071
+
+icu_normalizer 2.4.0 · Unicode-3.0
+https://crates.io/crates/icu_normalizer/2.4.0
+许可原文 071
+
+icu_normalizer_data 2.4.0 · Unicode-3.0
+https://crates.io/crates/icu_normalizer_data/2.4.0
+许可原文 071
+
+icu_properties 2.4.0 · Unicode-3.0
+https://crates.io/crates/icu_properties/2.4.0
+许可原文 071
+
+icu_properties_data 2.4.0 · Unicode-3.0
+https://crates.io/crates/icu_properties_data/2.4.0
+许可原文 071
+
+icu_provider 2.4.0 · Unicode-3.0
+https://crates.io/crates/icu_provider/2.4.0
+许可原文 071
+
+idna 1.1.0 · MIT OR Apache-2.0
+https://crates.io/crates/idna/1.1.0
+许可原文 006、072
+
+idna_adapter 1.2.2 · Apache-2.0 OR MIT
+https://crates.io/crates/idna_adapter/1.2.2
+许可原文 006、073
+
+indexmap 2.14.2 · Apache-2.0 OR MIT
+https://crates.io/crates/indexmap/2.14.2
+许可原文 006、074
+
+inout 0.2.6 · MIT OR Apache-2.0
+https://crates.io/crates/inout/0.2.6
+许可原文 002，「设备同步 · inout – jni-sys」
+
+ipnet 2.12.3 · MIT OR Apache-2.0
+https://crates.io/crates/ipnet/2.12.3
+许可原文 018、075
+
+itoa 1.0.19 · MIT OR Apache-2.0
+https://crates.io/crates/itoa/1.0.19
+许可原文 005，「设备同步 · aead – bytes」
+
+jni 0.21.1 · MIT/Apache-2.0
+https://crates.io/crates/jni/0.21.1
+许可原文 006，「设备同步 · inout – jni-sys」
+
+jni 0.22.4 · MIT OR Apache-2.0
+https://crates.io/crates/jni/0.22.4
+「Apache License 2.0」
+
+jni-sys 0.3.1 · MIT OR Apache-2.0
+https://crates.io/crates/jni-sys/0.3.1
+许可原文 004，「设备同步 · inout – jni-sys」
+
+jni-sys 0.4.1 · MIT OR Apache-2.0
+https://crates.io/crates/jni-sys/0.4.1
+许可原文 004，「设备同步 · inout – jni-sys」
+
+kdf 0.1.0 · Apache-2.0 OR MIT
+https://crates.io/crates/kdf/0.1.0
+许可原文 002、076
+
+keccak 0.2.2 · Apache-2.0 OR MIT
+https://crates.io/crates/keccak/0.2.2
+许可原文 002，「设备同步 · typenum – zeroize」
+
+kem 0.3.0 · Apache-2.0 OR MIT
+https://crates.io/crates/kem/0.3.0
+许可原文 019，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+lazy_static 1.5.1 · MIT OR Apache-2.0
+https://crates.io/crates/lazy_static/1.5.1
+许可原文 006，「设备同步 · aead – bytes」
+
+libc 0.2.191 · MIT OR Apache-2.0
+https://crates.io/crates/libc/0.2.191
+许可原文 005，「设备同步 · jni-sys – opaque-debug」
+
+litemap 0.8.3 · Unicode-3.0
+https://crates.io/crates/litemap/0.8.3
+许可原文 071
+
+log 0.4.35 · MIT OR Apache-2.0
+https://crates.io/crates/log/0.4.35
+许可原文 006，「设备同步 · digest – getrandom」
+
+matchers 0.2.0 · MIT
+https://crates.io/crates/matchers/0.2.0
+许可原文 077
+
+memchr 2.8.4 · Unlicense OR MIT
+https://crates.io/crates/memchr/2.8.4
+「设备同步 · jni-sys – opaque-debug」
+
+mime 0.3.18 · MIT OR Apache-2.0
+https://crates.io/crates/mime/0.3.18
+许可原文 006、078
+
+mime_guess 2.0.5 · MIT
+https://crates.io/crates/mime_guess/2.0.5
+许可原文 079
+
+mio 1.2.5 · MIT
+https://crates.io/crates/mio/1.2.5
+「设备同步 · jni-sys – opaque-debug」
+
+ml-dsa 0.1.3 · Apache-2.0 OR MIT
+https://crates.io/crates/ml-dsa/0.1.3
+许可原文 020、080
+
+ml-kem 0.3.7 · Apache-2.0 OR MIT
+https://crates.io/crates/ml-kem/0.3.7
+许可原文 002、081
+
+mockall 0.15.0 · MIT OR Apache-2.0
+https://crates.io/crates/mockall/0.15.0
+许可原文 006、082
+
+module-lattice 0.2.6 · Apache-2.0 OR MIT
+https://crates.io/crates/module-lattice/0.2.6
+许可原文 002、081
+
+nu-ansi-term 0.50.3 · MIT
+https://crates.io/crates/nu-ansi-term/0.50.3
+许可原文 083
+
+num-bigint 0.4.8 · MIT OR Apache-2.0
+https://crates.io/crates/num-bigint/0.4.8
+许可原文 006，「设备同步 · digest – getrandom」
+
+num-integer 0.1.47 · MIT OR Apache-2.0
+https://crates.io/crates/num-integer/0.1.47
+许可原文 006，「设备同步 · digest – getrandom」
+
+num-traits 0.2.19 · MIT OR Apache-2.0
+https://crates.io/crates/num-traits/0.2.19
+许可原文 006，「设备同步 · digest – getrandom」
+
+once_cell 1.21.4 · MIT OR Apache-2.0
+https://crates.io/crates/once_cell/1.21.4
+许可原文 006，「设备同步 · aead – bytes」
+
+p256 0.14.0 · Apache-2.0 OR MIT
+https://crates.io/crates/p256/0.14.0
+许可原文 002、054
+
+p384 0.14.0 · Apache-2.0 OR MIT
+https://crates.io/crates/p384/0.14.0
+许可原文 002、084
+
+p521 0.14.1 · Apache-2.0 OR MIT
+https://crates.io/crates/p521/0.14.1
+许可原文 002、054
+
+pbkdf2 0.13.0 · MIT OR Apache-2.0
+https://crates.io/crates/pbkdf2/0.13.0
+许可原文 002、085
+
+pem-rfc7468 1.0.0 · Apache-2.0 OR MIT
+https://crates.io/crates/pem-rfc7468/1.0.0
+许可原文 002、086
+
+percent-encoding 2.3.2 · MIT OR Apache-2.0
+https://crates.io/crates/percent-encoding/2.3.2
+许可原文 006、072
+
+pin-project-lite 0.2.19 · Apache-2.0 OR MIT
+https://crates.io/crates/pin-project-lite/0.2.19
+许可原文 021，「设备同步 · aead – bytes」
+
+pkcs1 0.8.0 · Apache-2.0 OR MIT
+https://crates.io/crates/pkcs1/0.8.0
+许可原文 002、038
+
+pkcs8 0.11.0 · Apache-2.0 OR MIT
+https://crates.io/crates/pkcs8/0.11.0
+许可原文 002，「设备同步 · chacha20poly1305 – curve25519-dalek」
+
+poly1305 0.9.1 · Apache-2.0 OR MIT
+https://crates.io/crates/poly1305/0.9.1
+许可原文 002，「设备同步 · pin-project-lite – rand_core」
+
+polyval 0.7.3 · Apache-2.0 OR MIT
+https://crates.io/crates/polyval/0.7.3
+许可原文 002，「设备同步 · cesu8 – chacha20」
+
+potential_utf 0.1.6 · Unicode-3.0
+https://crates.io/crates/potential_utf/0.1.6
+许可原文 071
+
+predicates 3.1.4 · MIT OR Apache-2.0
+https://crates.io/crates/predicates/3.1.4
+许可原文 004、037
+
+predicates-core 1.0.10 · MIT OR Apache-2.0
+https://crates.io/crates/predicates-core/1.0.10
+许可原文 004、037
+
+predicates-tree 1.0.13 · MIT OR Apache-2.0
+https://crates.io/crates/predicates-tree/1.0.13
+许可原文 004、037
+
+primefield 0.14.0 · Apache-2.0 OR MIT
+https://crates.io/crates/primefield/0.14.0
+许可原文 002、080
+
+primeorder 0.14.0 · Apache-2.0 OR MIT
+https://crates.io/crates/primeorder/0.14.0
+许可原文 002、087
+
+rand 0.10.5 · MIT OR Apache-2.0
+https://crates.io/crates/rand/0.10.5
+许可原文 022、088，「设备同步 · pin-project-lite – rand_core」
+
+rand_core 0.10.1 · MIT OR Apache-2.0
+https://crates.io/crates/rand_core/0.10.1
+许可原文 023，「设备同步 · pin-project-lite – rand_core」
+
+rayon 1.12.0 · MIT OR Apache-2.0
+https://crates.io/crates/rayon/1.12.0
+许可原文 006、089
+
+rayon-core 1.13.0 · MIT OR Apache-2.0
+https://crates.io/crates/rayon-core/1.13.0
+许可原文 006、089
+
+ref-cast 1.0.27 · MIT OR Apache-2.0
+https://crates.io/crates/ref-cast/1.0.27
+许可原文 005，「设备同步 · aead – bytes」
+
+regex-automata 0.4.19 · MIT OR Apache-2.0
+https://crates.io/crates/regex-automata/0.4.19
+许可原文 006，「设备同步 · digest – getrandom」
+
+regex-syntax 0.8.12 · MIT OR Apache-2.0
+https://crates.io/crates/regex-syntax/0.8.12
+许可原文 006、122，「设备同步 · digest – getrandom」
+
+reqwest 0.13.5 · MIT OR Apache-2.0
+https://crates.io/crates/reqwest/0.13.5
+许可原文 024、090
+
+reqwest-middleware 0.5.2 · MIT OR Apache-2.0
+https://crates.io/crates/reqwest-middleware/0.5.2
+许可原文 005、091
+
+rfc6979 0.6.0 · Apache-2.0 OR MIT
+https://crates.io/crates/rfc6979/0.6.0
+许可原文 010，「设备同步 · digest – getrandom」
+
+ring 0.17.14 · Apache-2.0 AND ISC
+https://crates.io/crates/ring/0.17.14
+许可原文 006、025、026、123、124、125、126、127、128、129、130、131、132、133、134、135、136、137、138、139、140、141、142、143、144、145、146、147、148、149、150、151、152、153、154、155、156、157、158、159、160、161、162、163、164、165，「设备同步 · ring – sha2」
+
+rsa 0.10.0 · MIT OR Apache-2.0
+https://crates.io/crates/rsa/0.10.0
+许可原文 027，「设备同步 · aead – bytes」
+
+rustls 0.23.46 · Apache-2.0 OR ISC OR MIT
+https://crates.io/crates/rustls/0.23.46
+许可原文 006、067、068
+
+rustls-pki-types 1.16.0 · MIT OR Apache-2.0
+https://crates.io/crates/rustls-pki-types/1.16.0
+许可原文 028、092
+
+rustls-platform-verifier 0.7.0 · MIT OR Apache-2.0
+https://crates.io/crates/rustls-platform-verifier/0.7.0
+许可原文 093，「Apache License 2.0」
+
+rustls-platform-verifier-android 0.1.1 · MIT OR Apache-2.0
+https://crates.io/crates/rustls-platform-verifier-android/0.1.1
+「Apache License 2.0」
+
+rustls-webpki 0.103.17 · ISC
+https://crates.io/crates/rustls-webpki/0.103.17
+许可原文 094
+
+ryu 1.0.23 · Apache-2.0 OR BSL-1.0
+https://crates.io/crates/ryu/1.0.23
+许可原文 005、095
+
+schemars 1.2.3 · MIT
+https://crates.io/crates/schemars/1.2.3
+许可原文 096
+
+sec1 0.8.1 · Apache-2.0 OR MIT
+https://crates.io/crates/sec1/0.8.1
+许可原文 002、038
+
+serde 1.0.230 · MIT OR Apache-2.0
+https://crates.io/crates/serde/1.0.230
+许可原文 005，「设备同步 · aead – bytes」
+
+serde_bytes 0.11.19 · MIT OR Apache-2.0
+https://crates.io/crates/serde_bytes/0.11.19
+许可原文 005，「设备同步 · aead – bytes」
+
+serde_core 1.0.230 · MIT OR Apache-2.0
+https://crates.io/crates/serde_core/1.0.230
+许可原文 005，「设备同步 · aead – bytes」
+
+serde_json 1.0.157 · MIT OR Apache-2.0
+https://crates.io/crates/serde_json/1.0.157
+许可原文 005，「设备同步 · aead – bytes」
+
+serde_urlencoded 0.7.1 · MIT/Apache-2.0
+https://crates.io/crates/serde_urlencoded/0.7.1
+许可原文 005、097
+
+sha1 0.11.0 · MIT OR Apache-2.0
+https://crates.io/crates/sha1/0.11.0
+许可原文 002，「设备同步 · sha2 – tracing-core」
+
+sha2 0.11.3 · MIT OR Apache-2.0
+https://crates.io/crates/sha2/0.11.3
+许可原文 002，「设备同步 · sha2 – tracing-core」
+
+sha3 0.12.0 · MIT OR Apache-2.0
+https://crates.io/crates/sha3/0.12.0
+许可原文 002、098
+
+shake 0.1.0 · MIT OR Apache-2.0
+https://crates.io/crates/shake/0.1.0
+许可原文 002、047
+
+sharded-slab 0.1.7 · MIT
+https://crates.io/crates/sharded-slab/0.1.7
+许可原文 099
+
+signature 3.0.0 · Apache-2.0 OR MIT
+https://crates.io/crates/signature/3.0.0
+许可原文 002，「设备同步 · digest – getrandom」
+
+simd_cesu8 1.2.1 · Apache-2.0 OR MIT
+https://crates.io/crates/simd_cesu8/1.2.1
+许可原文 006，「设备同步 · aead – bytes」
+
+simdutf8 0.1.5 · MIT OR Apache-2.0
+https://crates.io/crates/simdutf8/0.1.5
+许可原文 029、100
+
+slab 0.4.12 · MIT
+https://crates.io/crates/slab/0.4.12
+许可原文 101
+
+smallvec 1.16.6 · MIT OR Apache-2.0
+https://crates.io/crates/smallvec/1.16.6
+许可原文 006、102
+
+socket2 0.6.5 · MIT OR Apache-2.0
+https://crates.io/crates/socket2/0.6.5
+许可原文 006，「设备同步 · cesu8 – chacha20」
+
+spki 0.8.1 · Apache-2.0 OR MIT
+https://crates.io/crates/spki/0.8.1
+许可原文 002、038
+
+sponge-cursor 0.1.0 · MIT OR Apache-2.0
+https://crates.io/crates/sponge-cursor/0.1.0
+许可原文 002、047
+
+stable_deref_trait 1.2.1 · MIT OR Apache-2.0
+https://crates.io/crates/stable_deref_trait/1.2.1
+许可原文 006、103
+
+subtle 2.6.1 · BSD-3-Clause
+https://crates.io/crates/subtle/2.6.1
+许可原文 105
+
+sync_wrapper 1.0.3 · Apache-2.0
+https://crates.io/crates/sync_wrapper/1.0.3
+许可原文 021
+
+termtree 0.5.1 · MIT
+https://crates.io/crates/termtree/0.5.1
+许可原文 037
+
+thiserror 1.0.69 · MIT OR Apache-2.0
+https://crates.io/crates/thiserror/1.0.69
+许可原文 005，「设备同步 · aead – bytes」
+
+thiserror 2.0.21 · MIT OR Apache-2.0
+https://crates.io/crates/thiserror/2.0.21
+许可原文 005，「设备同步 · aead – bytes」
+
+thread_local 1.1.10 · MIT OR Apache-2.0
+https://crates.io/crates/thread_local/1.1.10
+许可原文 006、107
+
+tinystr 0.8.5 · Unicode-3.0
+https://crates.io/crates/tinystr/0.8.5
+许可原文 071
+
+tokio 1.54.1 · MIT
+https://crates.io/crates/tokio/1.54.1
+「设备同步 · sha2 – tracing-core」
+
+tokio-rustls 0.26.6 · MIT OR Apache-2.0
+https://crates.io/crates/tokio-rustls/0.26.6
+许可原文 030、109
+
+tokio-util 0.7.20 · MIT
+https://crates.io/crates/tokio-util/0.7.20
+「设备同步 · sha2 – tracing-core」
+
+tower 0.5.3 · MIT
+https://crates.io/crates/tower/0.5.3
+许可原文 110
+
+tower-http 0.6.11 · MIT
+https://crates.io/crates/tower-http/0.6.11
+许可原文 111
+
+tower-layer 0.3.3 · MIT
+https://crates.io/crates/tower-layer/0.3.3
+许可原文 110
+
+tower-service 0.3.3 · MIT
+https://crates.io/crates/tower-service/0.3.3
+许可原文 110
+
+tracing 0.1.44 · MIT
+https://crates.io/crates/tracing/0.1.44
+「设备同步 · sha2 – tracing-core」
+
+tracing-core 0.1.36 · MIT
+https://crates.io/crates/tracing-core/0.1.36
+许可原文 166，「设备同步 · sha2 – tracing-core」
+
+tracing-log 0.2.0 · MIT
+https://crates.io/crates/tracing-log/0.2.0
+「设备同步 · sha2 – tracing-core」
+
+tracing-subscriber 0.3.23 · MIT
+https://crates.io/crates/tracing-subscriber/0.3.23
+「设备同步 · sha2 – tracing-core」
+
+try-lock 0.2.5 · MIT
+https://crates.io/crates/try-lock/0.2.5
+许可原文 112
+
+typenum 1.20.1 · MIT OR Apache-2.0
+https://crates.io/crates/typenum/1.20.1
+许可原文 031，「设备同步 · typenum – zeroize」
+
+unicase 2.10.0 · MIT OR Apache-2.0
+https://crates.io/crates/unicase/2.10.0
+许可原文 006、113
+
+universal-hash 0.6.1 · MIT OR Apache-2.0
+https://crates.io/crates/universal-hash/0.6.1
+许可原文 002，「设备同步 · typenum – zeroize」
+
+untrusted 0.9.0 · ISC
+https://crates.io/crates/untrusted/0.9.0
+「设备同步 · typenum – zeroize」
+
+url 2.5.9 · MIT OR Apache-2.0
+https://crates.io/crates/url/2.5.9
+许可原文 006、072
+
+utf8_iter 1.1.0 · Apache-2.0 OR MIT
+https://crates.io/crates/utf8_iter/1.1.0
+许可原文 009、032、114
+
+utf_types 1.0.0 · Apache-2.0 OR MIT
+https://crates.io/crates/utf_types/1.0.0
+许可原文 009、033、114
+
+uuid 1.29.3 · Apache-2.0 OR MIT
+https://crates.io/crates/uuid/1.29.3
+许可原文 006、115
+
+want 0.3.2 · MIT
+https://crates.io/crates/want/0.3.2
+许可原文 116
+
+wnaf 0.14.1 · Apache-2.0 OR MIT
+https://crates.io/crates/wnaf/0.14.1
+许可原文 002、117
+
+writeable 0.6.4 · Unicode-3.0
+https://crates.io/crates/writeable/0.6.4
+许可原文 071
+
+xaes-256-gcm 0.1.0 · Apache-2.0 OR MIT
+https://crates.io/crates/xaes-256-gcm/0.1.0
+许可原文 002、118
+
+yoke 0.8.4 · Unicode-3.0
+https://crates.io/crates/yoke/0.8.4
+许可原文 071
+
+zerocopy 0.8.66 · BSD-2-Clause OR Apache-2.0 OR MIT
+https://crates.io/crates/zerocopy/0.8.66
+许可原文 034、119、120
+
+zerofrom 0.1.8 · Unicode-3.0
+https://crates.io/crates/zerofrom/0.1.8
+许可原文 071
+
+zeroize 1.9.2 · Apache-2.0 OR MIT
+https://crates.io/crates/zeroize/1.9.2
+许可原文 009，「设备同步 · typenum – zeroize」
+
+zeroizing-alloc 0.1.1 · MIT OR Apache-2.0
+https://crates.io/crates/zeroizing-alloc/0.1.1
+许可原文 121，「Apache License 2.0」
+
+zerotrie 0.2.5 · Unicode-3.0
+https://crates.io/crates/zerotrie/0.2.5
+许可原文 071
+
+zerovec 0.11.9 · Unicode-3.0
+https://crates.io/crates/zerovec/0.11.9
+许可原文 071
+
+zmij 1.0.23 · MIT
+https://crates.io/crates/zmij/1.0.23
+「设备同步 · aead – bytes」
+
+编译时宏及其依赖 · 31 项
+
+async-trait 0.1.92 · MIT OR Apache-2.0
+https://crates.io/crates/async-trait/0.1.92
+许可原文 005，「设备同步 · aead – bytes」
+
+darling 0.24.1 · MIT
+https://crates.io/crates/darling/0.24.1
+许可原文 049
+
+darling_core 0.24.1 · MIT
+https://crates.io/crates/darling_core/0.24.1
+许可原文 049
+
+darling_macro 0.24.1 · MIT
+https://crates.io/crates/darling_macro/0.24.1
+许可原文 049
+
+data-encoding-macro-internal 0.1.19 · MIT
+https://crates.io/crates/data-encoding-macro-internal/0.1.19
+许可原文 050
+
+displaydoc 0.2.7 · MIT OR Apache-2.0
+https://crates.io/crates/displaydoc/0.2.7
+许可原文 006，「设备同步 · aead – bytes」
+
+ident_case 1.0.1 · MIT/Apache-2.0
+https://crates.io/crates/ident_case/1.0.1
+许可原文 061
+
+jni-macros 0.22.4 · MIT OR Apache-2.0
+https://crates.io/crates/jni-macros/0.22.4
+「Apache License 2.0」
+
+jni-sys-macros 0.4.1 · MIT OR Apache-2.0
+https://crates.io/crates/jni-sys-macros/0.4.1
+「Apache License 2.0」
+
+mockall_derive 0.15.0 · MIT OR Apache-2.0
+https://crates.io/crates/mockall_derive/0.15.0
+许可原文 006、082
+
+proc-macro2 1.0.107 · MIT OR Apache-2.0
+https://crates.io/crates/proc-macro2/1.0.107
+许可原文 005，「设备同步 · aead – bytes」
+
+quote 1.0.47 · MIT OR Apache-2.0
+https://crates.io/crates/quote/1.0.47
+许可原文 005，「设备同步 · aead – bytes」
+
+ref-cast-impl 1.0.27 · MIT OR Apache-2.0
+https://crates.io/crates/ref-cast-impl/1.0.27
+许可原文 005，「设备同步 · aead – bytes」
+
+schemars_derive 1.2.3 · MIT
+https://crates.io/crates/schemars_derive/1.2.3
+许可原文 096
+
+serde_derive 1.0.230 · MIT OR Apache-2.0
+https://crates.io/crates/serde_derive/1.0.230
+许可原文 005，「设备同步 · aead – bytes」
+
+serde_derive_internals 0.30.0 · MIT OR Apache-2.0
+https://crates.io/crates/serde_derive_internals/0.30.0
+许可原文 005，「设备同步 · aead – bytes」
+
+serde_repr 0.1.21 · MIT OR Apache-2.0
+https://crates.io/crates/serde_repr/0.1.21
+许可原文 005，「设备同步 · aead – bytes」
+
+strsim 0.11.1 · MIT
+https://crates.io/crates/strsim/0.11.1
+许可原文 104
+
+syn 2.0.119 · MIT OR Apache-2.0
+https://crates.io/crates/syn/2.0.119
+许可原文 005，「设备同步 · aead – bytes」
+
+syn 3.0.10 · MIT OR Apache-2.0
+https://crates.io/crates/syn/3.0.10
+许可原文 005，「设备同步 · aead – bytes」
+
+synstructure 0.14.0 · MIT
+https://crates.io/crates/synstructure/0.14.0
+许可原文 106
+
+thiserror-impl 1.0.69 · MIT OR Apache-2.0
+https://crates.io/crates/thiserror-impl/1.0.69
+许可原文 005，「设备同步 · aead – bytes」
+
+thiserror-impl 2.0.21 · MIT OR Apache-2.0
+https://crates.io/crates/thiserror-impl/2.0.21
+许可原文 005，「设备同步 · aead – bytes」
+
+tokio-macros 2.7.2 · MIT
+https://crates.io/crates/tokio-macros/2.7.2
+许可原文 108
+
+tracing-attributes 0.1.31 · MIT
+https://crates.io/crates/tracing-attributes/0.1.31
+「设备同步 · sha2 – tracing-core」
+
+unicode-ident 1.0.27 · (MIT OR Apache-2.0) AND Unicode-3.0
+https://crates.io/crates/unicode-ident/1.0.27
+许可原文 005，「设备同步 · aead – bytes」，「设备同步 · typenum – zeroize」
+
+yoke-derive 0.8.4 · Unicode-3.0
+https://crates.io/crates/yoke-derive/0.8.4
+许可原文 071
+
+zerocopy-derive 0.8.66 · BSD-2-Clause OR Apache-2.0 OR MIT
+https://crates.io/crates/zerocopy-derive/0.8.66
+许可原文 034、119、120
+
+zerofrom-derive 0.1.8 · Unicode-3.0
+https://crates.io/crates/zerofrom-derive/0.1.8
+许可原文 071
+
+zeroize_derive 1.5.0 · Apache-2.0 OR MIT
+https://crates.io/crates/zeroize_derive/1.5.0
+许可原文 009，「设备同步 · cesu8 – chacha20」
+
+zerovec-derive 0.11.7 · Unicode-3.0
+https://crates.io/crates/zerovec-derive/0.11.7
+许可原文 071
