@@ -72,6 +72,16 @@ object DictionaryPackManager {
     fun setInputActive(active: Boolean) { inputActive = active }
     private fun store(context: Context) = DictionaryPackStore(File(context.filesDir, "dictionary-packs"), SchemaManager.getRimeDir(context))
 
+    // 恢复落盘与词库暂存、部署共用锁顺序。繁忙时让本次恢复安全退出。
+    internal fun <T> withBackupRestoreLock(block: () -> T): T {
+        check(mutex.tryLock()) { "智能词库正在处理变更，请稍后再恢复备份" }
+        try {
+            return RimeConfigHelper.withDeploymentLock(block)
+        } finally {
+            mutex.unlock()
+        }
+    }
+
     fun recoverBeforeInitialization(context: Context) {
         RimeConfigHelper.withDeploymentLock {
             if (!RimeEngine.isInitialized()) store(context).recover()

@@ -211,6 +211,7 @@ object BackupManager {
             synchronized(prefs){check(prefsToJson(prefs)==previous.getValue(name)){"设置已改变，请重新恢复"}
             try{restorePrefsJson(prefs,data)}finally{applied[name]=prefsToJson(prefs)}}
         },archive.inputStream(),::prepare,checkCancelled={job.ensureActive()},
+            activeSubscriptions = { DictionaryCloudUpdates.subscriptions(context) },
             replaceDatabase = { staged -> XimeDatabase.replaceFromStaged(context, staged) })
         if(outcome.isFailure) {
             val failure=outcome.exceptionOrNull()!!
@@ -321,11 +322,31 @@ object BackupManager {
         bytes: ByteArray
     ): Result<RestoreOutcome> = restoreArchiveOutcome(filesDir, prefsRestorer, bytes.inputStream())
 
+    internal fun mergePackSubscriptions(data: ByteArray, retained: Set<String>, active: List<String>): ByteArray {
+        val updates = org.json.JSONObject(String(data, Charsets.UTF_8))
+        if (!updates.has("subscriptions")) return data
+        val entry = updates.getJSONObject("subscriptions")
+        require(entry.getString("t") == "s" && entry.get("v") is String) { "备份词库订阅格式无效" }
+        val urls = org.json.JSONArray(entry.getString("v"))
+        require(urls.length() <= 8) { "备份包含过多词库订阅" }
+        val merged = linkedSetOf<String>()
+        for (index in 0 until urls.length()) {
+            val url = urls.get(index) as? String ?: error("备份词库订阅格式无效")
+            require(DictionaryCatalog.httpsUrl(url).toString() == url) { "备份词库订阅地址无效" }
+            if (url !in retained || url in active) merged += url
+        }
+        merged += active.filter { it in retained }
+        require(merged.size <= 8) { "合并后词库订阅超过 8 个，已停止恢复" }
+        entry.put("v", org.json.JSONArray(merged.toList()).toString())
+        return updates.toString().toByteArray(Charsets.UTF_8)
+    }
+
     private val restoreLock=Any()
     private fun restoreArchiveOutcome(
         filesDir:File,prefsRestorer:(String,ByteArray)->Unit,rawInput:java.io.InputStream,
         preparePrefs:(String,ByteArray)->List<Pair<String,ByteArray>> = {name,data->listOf(name to data)},
         checkCancelled:()->Unit = {},
+        activeSubscriptions: (() -> List<String>)? = null,
         replaceDatabase: ((File) -> Unit)? = null,
     ):Result<RestoreOutcome> = synchronized(restoreLock) {
         val stage=File(filesDir.parentFile,".xime-restore-${java.util.UUID.randomUUID()}")
@@ -348,33 +369,59 @@ object BackupManager {
             val extracted=extractArchiveOutcome(staged,{name,data->
                 check(!incoming.containsKey(name)){"备份包含重复设置"};incoming[name]=data
             },rawInput,checkCancelled).getOrThrow()
-            val prepared=incoming.flatMap{(name,data)->checkCancelled();preparePrefs(name,data)}
-            require(prepared.map{it.first}.distinct().size==prepared.size){"备份包含重复配置"}
-            for((_,bytes) in prepared)validatePrefsJson(bytes)
-            checkCancelled()
-            // 数据库只使用本次解压目录，避免混入上次中断残留的 WAL。
             val dbStage = File(staged, DB_STAGING_DIR)
-            val files = staged.walkTopDown().onEnter { replaceDatabase == null || it != dbStage }
-                .filter { it.isFile }.toList()
-            val originals=files.associate{it.relativeTo(staged).invariantSeparatorsPath to hash(File(filesDir,it.relativeTo(staged).path))}
-            for(file in files){
+            val stagedPacks = File(staged, "dictionary-packs")
+            fun affectsPacks(file: File): Boolean = file.isFile && (file.name.startsWith("xime_pack_") ||
+                file.name.endsWith(".schema.yaml") || file.name.endsWith(".custom.yaml") ||
+                file.name == "rime_frost.dict.yaml" || file.name == "default.yaml")
+            val touchesPacks = stagedPacks.exists() ||
+                listOf("rime", "scheme-overlay").any { File(staged, it).walkTopDown().any(::affectsPacks) }
+
+            fun commit(retained: Set<String>): Result<RestoreOutcome> = try {
+                val prepared = incoming.flatMap { (name, data) ->
+                    checkCancelled()
+                    preparePrefs(name, data)
+                }.map { (name, data) ->
+                    if (name == "xime_dictionary_updates") {
+                        val active = if (retained.isEmpty()) emptyList() else activeSubscriptions?.invoke().orEmpty()
+                        name to mergePackSubscriptions(data, retained, active)
+                    } else name to data
+                }
+                require(prepared.map{it.first}.distinct().size==prepared.size){"备份包含重复配置"}
+                for((_,bytes) in prepared)validatePrefsJson(bytes)
                 checkCancelled()
-                val relative=file.relativeTo(staged).path;val target=File(filesDir,relative)
-                check(target.canonicalPath.startsWith(filesDir.canonicalPath+File.separator)){"备份目标路径无效"}
-                check(hash(target)==originals[file.relativeTo(staged).invariantSeparatorsPath]){"本地资料已改变，请重新恢复"}
-                val old=if(target.isFile)File(rollback,relative).also{it.parentFile!!.mkdirs();target.copyTo(it)}else null
-                written+=target to old
-                copyAtomic(file,target)
+                // 预检后再枚举，合并生成的回退状态也必须一起写入和撤销。
+                val files = staged.walkTopDown().onEnter { replaceDatabase == null || it != dbStage }
+                    .filter { it.isFile }.sortedBy { it == File(stagedPacks, "installed.json") }.toList()
+                val originals=files.associate{it.relativeTo(staged).invariantSeparatorsPath to hash(File(filesDir,it.relativeTo(staged).path))}
+                for(file in files){
+                    checkCancelled()
+                    val relative=file.relativeTo(staged).path;val target=File(filesDir,relative)
+                    check(target.canonicalFile == File(filesDir.canonicalFile, relative)) { "备份目标路径无效" }
+                    check(hash(target)==originals[file.relativeTo(staged).invariantSeparatorsPath]){"本地资料已改变，请重新恢复"}
+                    val old=if(target.isFile)File(rollback,relative).also{it.parentFile!!.mkdirs();target.copyTo(it)}else null
+                    written+=target to old
+                    copyAtomic(file,target)
+                }
+                prepared.forEach{(name,data)->checkCancelled();prefsRestorer(name,data)}
+                checkCancelled()
+                if (dbStage.isDirectory) replaceDatabase?.invoke(dbStage)
+                Result.success(extracted)
+            }catch(failure:Exception){
+                try{for((target,old) in written.asReversed()){
+                    val stagedFile=File(staged,target.relativeTo(filesDir).path)
+                    if(hash(target)==hash(stagedFile)){if(old!=null)copyAtomic(old,target)else check(target.delete())}
+                }}catch(error:Exception){failure.addSuppressed(error)}
+                Result.failure(failure)
             }
-            prepared.forEach{(name,data)->checkCancelled();prefsRestorer(name,data)}
-            checkCancelled()
-            if (dbStage.isDirectory) replaceDatabase?.invoke(dbStage)
-            Result.success(extracted)
-        }catch(failure:Exception){
-            try{for((target,old) in written.asReversed()){
-                val stagedFile=File(staged,target.relativeTo(filesDir).path)
-                if(hash(target)==hash(stagedFile)){if(old!=null)copyAtomic(old,target)else check(target.delete())}
-            }}catch(error:Exception){failure.addSuppressed(error)}
+            if (touchesPacks) DictionaryPackManager.withBackupRestoreLock {
+                checkCancelled()
+                val store = DictionaryPackStore(File(filesDir, "dictionary-packs"), File(filesDir, "rime"))
+                commit(store.prepareBackupRestore(stagedPacks)).also { result ->
+                    if (result.isSuccess && stagedPacks.exists()) DictionaryPackManager.onSchemasDeployed()
+                }
+            } else commit(emptySet())
+        } catch (failure: Exception) {
             Result.failure(failure)
         }finally{check(stage.canonicalPath.startsWith(filesDir.parentFile!!.canonicalPath+File.separator));stage.deleteRecursively()}
     }
