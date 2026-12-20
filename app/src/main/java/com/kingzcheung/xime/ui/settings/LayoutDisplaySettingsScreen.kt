@@ -249,6 +249,20 @@ fun LayoutDisplaySettingsContent(
             }
 
             item {
+                var enabled by remember { mutableStateOf(SettingsPreferences.isIdlePunctuationEnabled(context)) }
+                val toggle: (Boolean) -> Unit = { checked ->
+                    enabled = checked
+                    SettingsPreferences.setIdlePunctuationEnabled(context, checked)
+                }
+                SettingCard(
+                    title = tr(R.string.idle_punctuation),
+                    subtitle = tr(R.string.idle_punctuation_hint),
+                    onClick = hapticAction { toggle(!enabled) },
+                    trailing = { SettingSwitch(checked = enabled, onCheckedChange = toggle) },
+                )
+            }
+
+            item {
                 SettingCard(
                     title = tr(R.string.s_shitijianpanjiance),
                     subtitle = tr(R.string.s_guanbihoubujianceshitijianpan_6aaf1),

@@ -1,0 +1,4 @@
+<resources>
+    <string name="idle_punctuation">快捷標點</string>
+    <string name="idle_punctuation_hint">中文全鍵盤閒置時，在工具列空位左右滑動選標點</string>
+</resources>

@@ -60,6 +60,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import com.kingzcheung.xime.ui.keyboard.LocalStretchFactor
 import com.kingzcheung.xime.ui.keyboard.ProvideKeycaps
+import com.kingzcheung.xime.ui.keyboard.canUseIdlePunctuation
+import com.kingzcheung.xime.ui.keyboard.isPunctuationEditor
+import com.kingzcheung.xime.ui.keyboard.positionInsidePunctuation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -311,6 +314,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      *  松手在 onFloatingKeyboardDragEnd 消费；底部光效（FloatingExitGlow）按它显隐 */
     internal val floatingExitHintState = mutableStateOf(false)
     internal val candidateState = mutableStateOf(CandidateState())
+    private val idlePunctuationEnabled = mutableStateOf(false)
+    private val punctuationEditor = mutableStateOf(false)
     private val clipboardItemsState = mutableStateOf<List<com.kingzcheung.xime.clipboard.ClipboardItem>>(emptyList())
     private val voiceAmplitudeState = mutableFloatStateOf(0f)
     private val voiceSpectrumState = mutableStateOf(FloatArray(16))
@@ -571,6 +576,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     } else null
     
     private fun loadDarkModePreference() {
+        idlePunctuationEnabled.value = SettingsPreferences.isIdlePunctuationEnabled(this)
         val isLandscape = resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
         val isFloatingMode = SettingsPreferences.isFloatingMode(this, isLandscape)
         val loadedX = SettingsPreferences.getFloatingOffsetX(this, isLandscape)
@@ -622,6 +628,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val prefs = SettingsPreferences.getPrefsPublic(this)
         sharedPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
+                SettingsPreferences.KEY_IDLE_PUNCTUATION -> {
+                    idlePunctuationEnabled.value = SettingsPreferences.isIdlePunctuationEnabled(this@XimeInputMethodService)
+                }
                 SettingsPreferences.KEY_KEYCAP_STYLE, SettingsPreferences.KEY_KEYCAP_RADIUS -> {
                     uiState.value = uiState.value.copy(keycaps = SettingsPreferences.getKeycaps(this@XimeInputMethodService))
                 }
@@ -2028,6 +2037,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                     voiceSpectrumState = this@XimeInputMethodService.voiceSpectrumState,
                                     callbacks = callbacks,
                                     inlineSuggestions = inlineSuggestionManager?.suggestions.orEmpty(),
+                                    onIdlePunctuation = if (canOfferIdlePunctuation(state)) {
+                                        { text -> commitIdlePunctuation(text, state.inputSessionId) }
+                                    } else null,
                                     quickSendFormHeightDp = quickSendFormHeightDp,
                                     toolPanelMaxHeightDp = toolPanelHeightStillAllowedDp,
                                     // 非按键交互（符号/表情面板、菜单栏、候选栏按钮）的振动，
@@ -2458,6 +2470,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
         // 受限输入框判定（密码/终端/NO_SUGGESTIONS）：供英文联想等补全功能短路
         editorRestricted = EditorInfoClassifier.isRestrictedEditor(attribute)
+        punctuationEditor.value = isPunctuationEditor(
+            attribute?.inputType, editorRestricted, pluginEvents.isCurrentEditorSensitive,
+        )
         // 秘密输入框判定（密码/终端，不含 NO_SUGGESTIONS）：英文联想/回删替换的禁用线
         editorSecret = EditorInfoClassifier.isSecretEditor(attribute)
 
@@ -2922,6 +2937,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     override fun onFinishInput() {
+        punctuationEditor.value = false
         super.onFinishInput()
         inlineSuggestionManager?.clear()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -3263,6 +3279,30 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     /** 候选词变换协调器（插件 candidate_transform 能力，hotPath：key-processing 线程同步调用）。 */
     internal val candidateTransform = CandidateTransformCoordinator(this)
+
+    private fun canOfferIdlePunctuation(state: InputUIState): Boolean =
+        idlePunctuationEnabled.value && punctuationEditor.value &&
+            !state.isDeploying && !state.isCompact && !state.showKeyboardResize &&
+            !state.showQuickSendForm && !state.quickSendFormFocused &&
+            !state.toolPanelVisible && !state.toolPanelInputFocused
+
+    private fun commitIdlePunctuation(text: String, session: Long): Boolean {
+        // 按下和抬起之间可能已换输入框或产生新候选，落字前重新核对会话。
+        val state = uiState.value
+        if (!canOfferIdlePunctuation(state) || !isInputViewShown ||
+            state.inputSessionId != session || !canUseIdlePunctuation(
+                keyboardViewModel.page.value, keyboardViewModel.keyboardState.value, candidateState.value,
+                state.isAsciiMode, keyboardViewModel.candidatePageExpanded.value || state.isVoiceMode ||
+                    calculatorEngine.isActive() || !inlineSuggestionManager?.suggestions.isNullOrEmpty(),
+            ) || hasPendingComposition()
+        ) return false
+        val input = currentInputConnection ?: return false
+        commitTextSilently(text)
+        // 标点结尾只需清除旧联想，避免异步回读下一输入框。
+        getPredictionFromPlugin(text)
+        if (input.positionInsidePunctuation(text)) noteSelfWriteCaretDelta(-1)
+        return true
+    }
 
     override fun commitText(text: String) {
         commitTextAndPredict(text, isPaste = false)

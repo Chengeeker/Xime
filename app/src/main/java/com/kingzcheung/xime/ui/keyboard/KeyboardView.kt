@@ -125,6 +125,7 @@ fun KeyboardView(
     quickSendFormHeightDp: Int = KeyboardHostFit.QUICK_SEND_FORM_HEIGHT_DP,
     /** 工具面板高度上限（dp）：服务层按剩余空间算出，与容器撑高同一个值。 */
     toolPanelMaxHeightDp: Int = Int.MAX_VALUE,
+    onIdlePunctuation: ((String) -> Boolean)? = null,
 ) {
     val keyboardContext = LocalContext.current
     val isShifted by viewModel.isShifted.collectAsStateWithLifecycle()
@@ -530,6 +531,16 @@ fun KeyboardView(
                     // 复用 onVoiceModeChange(false) 而非 onVoiceStickyToggle——
                     // 前者就是"轻触空格结束"走的同一条路径（含震动反馈）。
                     onVoiceStop = { callbacks.onVoiceModeChange?.invoke(false) },
+                    idlePunctuationSession = state.inputSessionId,
+                    onIdlePunctuation = if (onIdlePunctuation != null && canUseIdlePunctuation(
+                            page, keyboardState, cs, state.isAsciiMode,
+                            candidatePageExpanded || state.isCalculatorMode || state.isVoiceMode ||
+                                state.isDeploying || isHandwritingLookup || state.showQuickSendForm ||
+                                state.toolPanelVisible || inlineSuggestions.isNotEmpty(),
+                        )
+                    ) {
+                        { text -> if (onIdlePunctuation(text)) onHapticFeedback?.invoke() }
+                    } else null,
                     onCandidateSelect = { index ->
                         if (showHandwritingCandidates && index in handwritingCandidates.indices) {
                             // 手写候选点选绕过了服务层 selectCandidate（其入口统一有按键反馈），

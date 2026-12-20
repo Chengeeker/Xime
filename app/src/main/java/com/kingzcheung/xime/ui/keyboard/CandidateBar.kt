@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -114,7 +115,9 @@ data class CandidateBarCallbacks(
     // 焦点型弹窗会抢焦点导致 IME 被系统收起）。
     val onCandidateLongPress: ((Int) -> Unit)? = null,
     /** 常驻语音：点按候选栏的频谱区域结束识别（与轻触空格同一条结束路径）。 */
-    val onVoiceStop: (() -> Unit)? = null
+    val onVoiceStop: (() -> Unit)? = null,
+    val onIdlePunctuation: ((String) -> Unit)? = null,
+    val idlePunctuationSession: Long = 0L,
 )
 
 @Composable
@@ -550,35 +553,75 @@ fun CandidateBar(
                     // 显示内联建议时隐藏工具栏按钮区，把宽度让给建议；logo 与
                     // 收起按钮保留，退格回到 idle 时的状态感知不变
                     if (inlineSuggestions.isEmpty()) {
+                        // 先量非 weight 的原工具行。标点条只分配剩余宽度，工具太多时仍能独立滚动。
                         Row(
-                            modifier = Modifier
-                                .weight(1f, fill = true)
-                                .horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (toolbarActions.isNotEmpty()) {
-                                toolbarActions.forEach { action ->
-                                    val interactionSource = remember { MutableInteractionSource() }
-                                    val isPressed by interactionSource.collectIsPressedAsState()
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(horizontal = 5.dp)
-                                            .size(IconButtonSize)
-                                            // 工具栏在 horizontalScroll 内：用 tolerantClick 容忍轻点的小位移，
-                                            // 避免 ROM 手势判定吃掉点击（与候选条目同因）
-                                            .tolerantClick(
-                                                showRipple = false,
-                                                interactionSource = interactionSource,
-                                                onClick = action.onClick
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        ToolbarButtonIcon(
-                                            item = action.item,
-                                            tint = if (isPressed) iconButtonTint.copy(alpha = 0.6f) else iconButtonTint,
-                                            modifier = Modifier.size(IconButtonGlyphSize),
-                                        )
+                            val onSymbol = callbacks.onIdlePunctuation
+                            // 切换编辑器时取消尚未抬起的按压，不能将旧手势交给新回调。
+                            if (onSymbol != null && !candidatePageExpanded) key(callbacks.idlePunctuationSession) {
+                                BoxWithConstraints(Modifier.weight(1f).clipToBounds()) {
+                                    val cell = 36.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
+                                    if (maxWidth >= cell * 3) {
+                                        LazyRow(
+                                            modifier = Modifier.fillMaxWidth().height(IconButtonRowHeight),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            itemsIndexed(idlePunctuation) { _, symbol ->
+                                                val interaction = remember { MutableInteractionSource() }
+                                                val down by interaction.collectIsPressedAsState()
+                                                Box(
+                                                    Modifier
+                                                        .width(if (symbol in pairedPunctuation) cell * 1.4f else cell)
+                                                        .fillMaxHeight()
+                                                        .clickable(
+                                                            interactionSource = interaction,
+                                                            indication = null,
+                                                            onClick = { onSymbol(symbol) },
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        symbol, fontSize = 17.sp, maxLines = 1,
+                                                        color = if (down) visuals.accentColor else visuals.textColor,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                if (toolbarActions.isNotEmpty()) {
+                                    toolbarActions.forEach { action ->
+                                        val interactionSource = remember { MutableInteractionSource() }
+                                        val isPressed by interactionSource.collectIsPressedAsState()
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(horizontal = 5.dp)
+                                                .size(IconButtonSize)
+                                                // 工具栏在 horizontalScroll 内：用 tolerantClick 容忍轻点的小位移，
+                                                // 避免 ROM 手势判定吃掉点击（与候选条目同因）
+                                                .tolerantClick(
+                                                    showRipple = false,
+                                                    interactionSource = interactionSource,
+                                                    onClick = action.onClick
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ToolbarButtonIcon(
+                                                item = action.item,
+                                                tint = if (isPressed) iconButtonTint.copy(alpha = 0.6f) else iconButtonTint,
+                                                modifier = Modifier.size(IconButtonGlyphSize),
+                                            )
+                                        }
                                     }
                                 }
                             }
